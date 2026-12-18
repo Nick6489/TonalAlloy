@@ -1,0 +1,74 @@
+# Preset format
+
+A preset is a text file in [JSON](https://www.json.org), encoded in UTF-8, with the extension `.tonalalloy`. Other programs may read and write it.
+
+```json
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Output Gain": -1.5,
+  "Gain Scale": 100.0,
+  "Invert Polarity": "Off",
+  "Bands": [
+    {
+      "Band": 1,
+      "State": "On",
+      "Type": "High Pass",
+      "Slope": "48 dB/oct",
+      "Channels": "Stereo",
+      "Frequency": 30.5,
+      "Gain": 0.0,
+      "Q": 0.707
+    }
+  ]
+}
+```
+
+## Settings
+
+| Name | Value |
+|---|---|
+| Output Gain | -30 to 30, in dB |
+| Gain Scale | -100 to 200, in percent |
+| Invert Polarity | Off, On |
+| Bands | A list of the bands in use, in any order |
+
+Each band:
+
+| Name | Value |
+|---|---|
+| Band | 1 to 24, required, each number at most once |
+| State | On, Bypassed, Off. Without it the band is on. |
+| Type | Bell, Low Shelf, Low Pass, High Shelf, High Pass, Notch, Band Pass, Tilt Shelf, Flat Tilt, All Pass, Flat Gain |
+| Slope | 6 dB/oct, 12 dB/oct, 24 dB/oct, 36 dB/oct, 48 dB/oct, 72 dB/oct, 96 dB/oct |
+| Channels | Stereo, Left, Right, Mid, Side |
+| Frequency | 10 to 160000, in Hz |
+| Gain | -30 to 30, in dB |
+| Q | 0.025 to 25 |
+
+## Rules
+
+- `format`, `version` and `Bands` are required. A setting that is left out has its default.
+- Numbers are JSON numbers without a unit, in double precision. Export and import change no digit.
+- A preset replaces all bands. Those it does not contain are off afterwards.
+- The bypass of the whole equalizer is not in a preset and stays as it is.
+- The editor reports settings it does not know and values that are not possible. The first are skipped, and the second become the nearest possible value or keep the default.
+- New versions may add settings and choices. `version` only goes up when older editors would misunderstand the file. They refuse it then.
+
+## Presets of ZL Equalizer 2
+
+ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The state, type, slope, channels, frequency, gain and Q of each band mean the same in both, and so do the output gain, gain scale and polarity.
+
+These have no equivalent yet. The import reports them where they change the sound:
+
+| There | Here |
+|---|---|
+| Dynamic bands | Static, at the gain of the band |
+| Pass scale of low pass and high pass filters | Full strength |
+| Matched, mixed and zero phase | Minimum phase |
+| Static gain and auto gain compensation | No compensation |
+| Output of only left, right, mid or side | Everything |
+
+The other settings are not taken over, and not reported: the analyzer, the window, the bypass, and the dynamics settings of bands that are not dynamic.
+
+The import was written from the source code of ZL Equalizer 2 at the commit in [ATTRIBUTION.md](../ATTRIBUTION.md), and is tested with files made after it.

@@ -32,6 +32,8 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+I | Invert the gain |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy a band, paste it as a new one, also in another tab |
+| Ctrl+S | Export everything as a preset file |
+| Ctrl+O | Import a preset file |
 | Ctrl+Tab | Next track |
 
 Soloing a bell lets you hear its range. For a shelf, high pass or low pass it is the side that the band changes, and for a left, right, mid or side band only that part. One band at a time can be soloed. A solo is not saved with the project, and ends when you press F6 again, delete the band or close the editor.
@@ -46,6 +48,8 @@ The arrow keys and Page Up and Page Down move a slider by the same amount at eve
 | Gain scale | 0.01 % | 0.1 % | 1 % | 10 % | 50 % |
 
 Typed frequencies are exact to 0.001 Hz.
+
+A preset file holds all bands and the output settings, and one Ctrl+Z takes an import back. Presets that ZL Equalizer 2 saved can be imported, too. The editor then says what it could not take over, such as the dynamics of a band. The [preset format](docs/preset-format.md) is plain text.
 
 Everything is also in the menus, and the bands have a context menu.
 

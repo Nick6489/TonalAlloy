@@ -4,10 +4,14 @@
 use crate::model::{Band, Instance};
 use crate::net::Event;
 use crate::page::{Command, Page};
+use crate::preset;
+use crate::speech::say;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use wx_utils::{AboutBoxBuilder, show_error, window_geometry};
+use std::time::{Duration, Instant};
+use wx_utils::{AboutBoxBuilder, show_error, show_info, window_geometry};
 use wxdragon::prelude::*;
 use wxdragon::timer::Timer;
 
@@ -22,6 +26,8 @@ struct App {
     wanted: Cell<Option<u64>>,
     clipboard: Rc<Cell<Option<Band>>>,
     warned_of_version: Cell<bool>,
+    /// What to say soon, and from when.
+    later: RefCell<Option<(Instant, String)>>,
     _timer: Timer<Frame>,
 }
 
@@ -44,7 +50,13 @@ fn with(f: impl FnOnce(&App)) {
 
 const ID_ABOUT: i32 = 6000;
 const ID_CLOSE: i32 = 6001;
+const ID_IMPORT: i32 = 6002;
+const ID_EXPORT: i32 = 6003;
 const ID_COMMANDS: i32 = 6100;
+
+/// A screen reader falls silent when a dialog closes and the window comes back, so what is said
+/// about its result waits for this long.
+const AFTER_DIALOG: Duration = Duration::from_millis(400);
 
 /// The menu item of a command, by its place in [`Command::ALL`].
 pub fn id_of_command(place: usize) -> i32 {
@@ -82,6 +94,13 @@ pub fn start() {
         with(|app| {
             let pages: Vec<_> = app.pages.borrow().iter().map(|t| t.page.clone()).collect();
             pages.iter().for_each(|p| p.tick());
+            let text = app
+                .later
+                .borrow_mut()
+                .take_if(|(from, _)| *from <= Instant::now());
+            if let Some((_, text)) = text {
+                say(&text);
+            }
         });
     });
     timer.start(50, false);
@@ -94,6 +113,7 @@ pub fn start() {
         wanted: Cell::default(),
         clipboard: Rc::default(),
         warned_of_version: Cell::default(),
+        later: RefCell::default(),
         _timer: timer,
     })));
 }
@@ -115,6 +135,17 @@ fn menus() -> MenuBar {
         }
     }
     let file = Menu::builder()
+        .append_item(
+            ID_IMPORT,
+            "&Import Preset...\tCtrl+O",
+            "Replace all bands and the output settings of this track by those in a file",
+        )
+        .append_item(
+            ID_EXPORT,
+            "&Export Preset...\tCtrl+S",
+            "Save all bands and the output settings of this track in a file",
+        )
+        .append_separator()
         .append_item(
             ID_CLOSE,
             "&Close\tAlt+F4",
@@ -163,6 +194,14 @@ pub fn cannot_listen() {
     });
 }
 
+/// What a preset is called: its file without folder and extension.
+fn name_of(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl App {
     fn current(&self) -> Option<Rc<Page>> {
         let index = usize::try_from(self.tabs.selection()).ok()?;
@@ -178,6 +217,8 @@ impl App {
     fn menu(&self, id: i32) {
         match id {
             ID_CLOSE => self.frame.close(false),
+            ID_IMPORT => self.import(),
+            ID_EXPORT => self.export(),
             ID_ABOUT => AboutBoxBuilder::new(&self.frame)
                 .name("Tonal Alloy")
                 .version(env!("CARGO_PKG_VERSION"))
@@ -197,6 +238,95 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Lets the user choose a file for the page that is shown. `None` if they do not, or if the
+    /// page has gone in the meantime.
+    fn choose_file(&self, page: &Page, title: &str, saves: bool) -> Option<PathBuf> {
+        let ours = format!("Tonal Alloy presets (*.{0})|*.{0}", preset::EXTENSION);
+        let mut dialog = FileDialog::builder(&self.frame).with_message(title);
+        dialog = if saves {
+            dialog
+                .with_default_file(&page.file_name())
+                .with_wildcard(&ours)
+                .with_style(FileDialogStyle::Save | FileDialogStyle::OverwritePrompt)
+        } else {
+            dialog
+                .with_wildcard(&format!(
+                    "All presets (*.{0};*.json)|*.{0};*.json|{ours}|ZL Equalizer 2 presets \
+                     (*.json)|*.json",
+                    preset::EXTENSION
+                ))
+                .with_style(FileDialogStyle::Open | FileDialogStyle::FileMustExist)
+        };
+        let dialog = dialog.build();
+        let path = (dialog.show_modal() == ID_OK).then(|| dialog.get_path());
+        dialog.destroy();
+        let path = path.flatten()?;
+        let is_there = self.pages.borrow().iter().any(|t| t.page.id() == page.id());
+        if !is_there {
+            show_error(
+                &self.frame,
+                "The track is no longer there, so nothing was done.",
+                title,
+            );
+            return None;
+        }
+        Some(path.into())
+    }
+
+    fn import(&self) {
+        let title = "Import Preset";
+        let Some(page) = self.current() else {
+            return say("There is no track to import a preset into");
+        };
+        let Some(path) = self.choose_file(&page, title, false) else {
+            return;
+        };
+        let preset = match preset::load(&path) {
+            Ok(preset) => preset,
+            Err(problem) => return show_error(&self.frame, problem, title),
+        };
+        let name = name_of(&path);
+        page.import(&name, &preset.changes);
+        let bands = match preset.bands {
+            1 => "1 band".into(),
+            n => format!("{n} bands"),
+        };
+        let done = format!("Imported {name}, {bands}");
+        if preset.notes.is_empty() {
+            self.say_later(done);
+        } else {
+            let notes = preset.notes.join("\n");
+            show_info(
+                &self.frame,
+                format!("{done}. Not everything is the same here:\n\n{notes}"),
+                title,
+            );
+        }
+    }
+
+    fn export(&self) {
+        let title = "Export Preset";
+        let Some(page) = self.current() else {
+            return say("There is no track to export a preset from");
+        };
+        let Some(path) = self.choose_file(&page, title, true) else {
+            return;
+        };
+        match preset::save(&path, &page.values()) {
+            Ok(()) => self.say_later(format!("Exported {}", name_of(&path))),
+            Err(e) => show_error(
+                &self.frame,
+                format!("The preset was not saved: {e}."),
+                title,
+            ),
+        }
+    }
+
+    fn say_later(&self, text: String) {
+        let from = Instant::now() + AFTER_DIALOG;
+        self.later.replace(Some((from, text)));
     }
 
     fn happened(&self, connection: u64, event: Event) {

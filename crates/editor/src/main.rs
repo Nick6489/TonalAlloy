@@ -9,6 +9,7 @@ mod app;
 mod model;
 mod net;
 mod page;
+mod preset;
 mod speech;
 
 use doorbell::Ring;
@@ -17,7 +18,8 @@ use wx_utils::post_to_ui;
 fn main() {
     log_panics();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let door = match doorbell::ring("tonal-alloy-editor", &arguments) {
+    let name = format!("tonal-alloy-editor{}", tonal_alloy_protocol::channel());
+    let door = match doorbell::ring(&name, &arguments) {
         Ok(Ring::Delivered) => return,
         Ok(Ring::First(door)) => Some(door),
         // better a second window than none

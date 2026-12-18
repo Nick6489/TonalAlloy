@@ -316,4 +316,6 @@ The filter structure is not a parameter yet. All bands run in direct form, the r
 
 - The editor: a tab per instance, the list of bands, ExactSlider for all continuous values, undo and redo, and the band operations of the brief except finding bands by frequency.
 
-Still missing from Phase 2: the editor's button on macOS, presets, the choice of the filter structure, and use in practice over some time.
+- Presets as files in a [documented format](preset-format.md), and import of presets of ZL Equalizer 2 with a report of what has no equivalent.
+
+Still missing from Phase 2: finding bands by frequency, factory presets, the editor's button on macOS, the choice of the filter structure, and use in practice over some time.

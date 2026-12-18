@@ -13,5 +13,5 @@ mod message;
 #[allow(missing_docs)] // the lists speak for themselves
 pub mod params;
 
-pub use connection::{Connection, Listener, connect, connect_to, listen, listen_on};
+pub use connection::{Connection, Listener, channel, connect, connect_to, listen, listen_on};
 pub use message::{Edit, Message, PROTOCOL, Track};

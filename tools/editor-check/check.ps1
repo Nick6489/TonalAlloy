@@ -191,6 +191,37 @@ public static class Check {
         Key(Focus(window), 32, true);
     }
 
+    // types a path into a file dialog and confirms it; returns the name it proposed
+    static string ChooseFile(int process, string title, string path) {
+        var dialog = IntPtr.Zero;
+        Until("the dialog " + title, () => (dialog = Window(process, title)) != IntPtr.Zero ? "" : null);
+        var root = AutomationElement.FromHandle(dialog);
+        var name = Until("the file name", () => root.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+            new OrCondition(new PropertyCondition(AutomationElement.AutomationIdProperty, "1148"),
+                            new PropertyCondition(AutomationElement.AutomationIdProperty, "1001")))));
+        var value = (ValuePattern)name.GetCurrentPattern(ValuePattern.Pattern);
+        var proposed = value.Current.Value;
+        value.SetValue(path);
+        PostMessage(dialog, 0x111, (IntPtr)1, IntPtr.Zero); // OK
+        Until("the dialog closes", () => Window(process, title) != dialog ? "" : null);
+        return proposed;
+    }
+
+    // reads a message and closes it
+    static string Message(int process, string title) {
+        var box = IntPtr.Zero;
+        Until("the message " + title, () => (box = Window(process, title)) != IntPtr.Zero ? "" : null);
+        var text = Until("its text", () => {
+            var all = "";
+            foreach (AutomationElement e in AutomationElement.FromHandle(box).FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text))) all += e.Current.Name + " ";
+            return all == "" ? null : all; });
+        PostMessage(box, 0x10, IntPtr.Zero, IntPtr.Zero);
+        Until("the message closes", () => Window(process, title) == IntPtr.Zero ? "" : null);
+        return text;
+    }
+
     static void Expect(string what, bool ok, Action<string> log, ref int failures) {
         log((ok ? "ok      " : "FAILED  ") + what);
         if (!ok) failures++;
@@ -299,6 +330,47 @@ public static class Check {
             KeyWith(handle, f6, false, false, "F6 ends the solo", () => last() == "Drums: no solo" && shows("", ToggleState.Off));
             Expect("F6 solos a band, moves to another and ends", true, log, ref failures);
             PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
+
+            var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tonal-alloy-check-" + Process.GetCurrentProcess().Id);
+            System.IO.Directory.CreateDirectory(folder);
+            try {
+                var file = System.IO.Path.Combine(folder, "My sound.tonalalloy");
+                var before = string.Join("|", Rows(root));
+                PostMessage(handle, 0x111, (IntPtr)6003, IntPtr.Zero); // Export Preset
+                var proposed = ChooseFile(editor.Id, "Export Preset", file);
+                Until("the file", () => System.IO.File.Exists(file) ? "" : null);
+                Expect("a preset is exported; the name proposed was " + proposed, proposed.StartsWith("Drums"), log, ref failures);
+                PostMessage(handle, 0x111, (IntPtr)6106, IntPtr.Zero); // Delete
+                Until("one band less", () => Rows(root).Count == 1 ? "" : null);
+                PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero); // Import Preset
+                ChooseFile(editor.Id, "Import Preset", file);
+                Until("the bands are back", () => string.Join("|", Rows(root)) == before ? "" : null);
+                Until("the list has the focus", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+                Expect("a preset is imported", true, log, ref failures);
+
+                var zl = System.IO.Path.Combine(folder, "Other.json");
+                var settings = "";
+                foreach (var x in new[] { "filter_status0:2", "freq0:440", "gain0:3", "q0:1", "dynamic_on0:1" })
+                    settings += (settings == "" ? "" : ",") + "{\"type\":\"PARAM\",\"properties\":{\"id\":\"" + x.Split(':')[0] + "\",\"value\":" + x.Split(':')[1] + "},\"children\":[]}";
+                System.IO.File.WriteAllText(zl, "{\"format\":\"ZLEqualizerPreset\",\"version\":1,\"state\":{\"type\":\"ParaState\",\"properties\":{},\"children\":[{\"type\":\"Para\",\"properties\":{},\"children\":[" + settings + "]}]}}");
+                PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero);
+                ChooseFile(editor.Id, "Import Preset", zl);
+                var told = Message(editor.Id, "Import Preset");
+                Expect("a preset of ZL Equalizer 2: " + told.Replace('\n', ' '), told.Contains("Band 1 is dynamic"), log, ref failures);
+                // the row with the focus, which the list otherwise leaves as it was read
+                Until("the focused row is new", () => string.Join("|", Rows(root)) == "1: Bell, 440 Hz, 3 dB, Q 1" ? "" : null);
+                PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+                Until("undone as one step", () => string.Join("|", Rows(root)) == before ? "" : null);
+                Until("the plugin follows", () => said("Drums: Band 2 State = On") ? "" : null);
+                Expect("the focused row is read anew, and one undo takes the preset back", true, log, ref failures);
+
+                System.IO.File.WriteAllText(zl, "no preset");
+                PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero);
+                ChooseFile(editor.Id, "Import Preset", zl);
+                told = Message(editor.Id, "Import Preset");
+                Expect("a damaged file: " + told, told.Contains("damaged") && string.Join("|", Rows(root)) == before, log, ref failures);
+            } finally { System.IO.Directory.Delete(folder, true); }
+
             var stops = TabStops(handle);
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
             Press(handle, "Add band");
@@ -357,4 +429,6 @@ public static class Check {
 '@
 
 $env:TONAL_ALLOY_SILENT = '1'
+# so that the plugins and the editor of somebody at work are left alone
+$env:TONAL_ALLOY_CHANNEL = "check-$PID"
 exit [Check]::Run((Resolve-Path $Editor).Path, (Resolve-Path $FakePlugin).Path)

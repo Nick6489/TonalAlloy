@@ -1,0 +1,29 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Output Gain": -1.5,
+  "Gain Scale": 80.0,
+  "Invert Polarity": "On",
+  "Bands": [
+    {
+      "Band": 1,
+      "State": "On",
+      "Type": "High Pass",
+      "Slope": "48 dB/oct",
+      "Channels": "Stereo",
+      "Frequency": 30.5,
+      "Gain": 0.0,
+      "Q": 0.707
+    },
+    {
+      "Band": 5,
+      "State": "Bypassed",
+      "Type": "Bell",
+      "Slope": "12 dB/oct",
+      "Channels": "Side",
+      "Frequency": 3150.25,
+      "Gain": -4.5,
+      "Q": 2.0
+    }
+  ]
+}

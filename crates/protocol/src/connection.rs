@@ -131,9 +131,16 @@ fn user() -> String {
         .unwrap_or_default()
 }
 
+/// Keeps tests apart from the plugins and the editor of somebody at work: only programs with the
+/// same `TONAL_ALLOY_CHANNEL` in their environment find each other. Empty in normal use.
+#[must_use]
+pub fn channel() -> String {
+    std::env::var("TONAL_ALLOY_CHANNEL").map_or_else(|_| String::new(), |c| format!("-{c}"))
+}
+
 /// The name under which a user's editor listens.
 fn editor() -> String {
-    format!("tonal-alloy-link-{}", user())
+    format!("tonal-alloy-link-{}{}", user(), channel())
 }
 
 /// Starts listening, as the editor.

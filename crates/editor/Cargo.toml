@@ -17,6 +17,7 @@ doorbell = "0.1.2"
 exact-slider = "0.1.1"
 prismer = { version = "0.1.7", features = ["static"] }
 quiet-list = "0.1.2"
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "preserve_order"] }
 wx-utils = "0.5.3"
 wxdragon = { version = "0.9.25", default-features = false }
 

@@ -4,8 +4,9 @@
 use crate::app::id_of_command;
 use crate::model::{
     self, BYPASSED, Band, FREQUENCY_STEPS, GAIN_STEPS, Instance, ON, Q_STEPS, SCALE_STEPS, Steps,
-    real_slope, set_band, uses,
+    Values, real_slope, set_band, uses,
 };
+use crate::preset;
 use crate::speech::say;
 use exact_slider::{ExactSlider, Mapping};
 use quiet_list::{QuietList, Select, Step};
@@ -126,12 +127,19 @@ const ECHO: Duration = Duration::from_millis(700);
 /// that the screen reader does not read every step.
 const REST: Duration = Duration::from_millis(600);
 
+/// How the undo step of an imported preset begins.
+const IMPORT: &str = "Import preset ";
+
 pub struct Page {
     panel: Panel,
     model: RefCell<Instance>,
     edits: RefCell<Sender<Message>>,
     clipboard: Rc<Cell<Option<Band>>>,
-    list: QuietList<usize>,
+    /// A row is a band in a set of bands.
+    list: QuietList<(u32, usize)>,
+    /// Counts the sets. The list keeps the row with the focus as it was read; after a preset
+    /// replaces all bands, rows of a new set are read anew.
+    set: Cell<u32>,
     add: Button,
     delete: Button,
     /// Settings of the selected band, by field.
@@ -329,6 +337,7 @@ impl Page {
             edits: RefCell::new(edits),
             clipboard,
             list,
+            set: Cell::default(),
             add,
             delete,
             choices: [kind, slope, channels],
@@ -474,7 +483,31 @@ impl Page {
     }
 
     fn selected(&self) -> Option<usize> {
-        self.list.selected()
+        Some(self.list.selected()?.1)
+    }
+
+    pub fn values(&self) -> Values {
+        self.let_go(true);
+        self.model.borrow().values
+    }
+
+    /// What to call a preset of this track.
+    pub fn file_name(&self) -> String {
+        preset::file_name(&self.model.borrow().track.name)
+    }
+
+    /// Replaces everything by a preset, as one change with undo.
+    pub fn import(&self, name: &str, to: &[(usize, f64)]) {
+        if self.model.borrow().solo.is_some() {
+            // it would go on with another band of the same number
+            self.set_solo(None);
+        }
+        self.set.set(self.set.get() + 1);
+        self.change(&format!("{IMPORT}{name}"), to);
+        self.show_list();
+        self.list.step(Step::Home);
+        self.show_band(false);
+        self.focus();
     }
 
     // ---- to the plugin
@@ -616,7 +649,10 @@ impl Page {
         let rows = {
             let model = self.model.borrow();
             let bands = model.bands();
-            bands.iter().map(|b| (*b, model.describe(*b))).collect()
+            bands
+                .iter()
+                .map(|b| ((self.set.get(), *b), model.describe(*b)))
+                .collect()
         };
         self.list.update_labelled(rows, Select::Keep);
     }
@@ -757,7 +793,7 @@ impl Page {
             return say("All 24 bands are in use");
         };
         self.change(what, &set_band(band, values));
-        self.list.select(Some(&band));
+        self.list.select(Some(&(self.set.get(), band)));
         self.show_band(false);
         self.focus();
     }
@@ -801,6 +837,9 @@ impl Page {
                 "Nothing to redo"
             });
         };
+        if what.starts_with(IMPORT) {
+            self.set.set(self.set.get() + 1);
+        }
         self.tell(&changed);
         say(&format!(
             "{}: {what}",
