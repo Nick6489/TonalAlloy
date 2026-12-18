@@ -125,6 +125,8 @@ pub struct Page {
     edits: RefCell<Sender<Edit>>,
     clipboard: Rc<Cell<Option<Band>>>,
     list: QuietList<usize>,
+    add: Button,
+    delete: Button,
     /// Settings of the selected band, by field.
     choices: [(usize, Choice); 3],
     sliders: [(usize, ExactSlider); 3],
@@ -195,16 +197,20 @@ impl Page {
         // the list can only be described to screen readers if it is created while not visible; the
         // tabs show the page when it is added
         panel.show(false);
-        // created in the order of the Tab key: the list, the band, the output
-        let left = Panel::builder(&panel).build();
-        let right = Panel::builder(&panel).build();
-        let below = Panel::builder(&panel).build();
+        // created in the order of the Tab key: the list, the band, the output. All directly on the
+        // page: a panel of its own for the band would take the focus itself when no band is
+        // selected and everything in it is disabled
+        let left = Form::new(panel);
+        let list = left.labeled_above("Ba&nds", true, |p| QuietList::new(p, "Bands"));
+        let button = |label| Button::builder(&panel).with_label(label).build();
+        let (add, delete) = (button("A&dd band"), button("De&lete band"));
+        let buttons = BoxSizer::builder(Orientation::Horizontal).build();
+        buttons.add(&add, 0, SizerFlag::Right, 8);
+        buttons.add(&delete, 0, SizerFlag::Right, 0);
+        let sides = SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;
+        left.sizer().add_sizer(&buttons, 0, sides, 8);
 
-        let form = Form::new(left);
-        let list = form.labeled_above("Ba&nds", true, |p| QuietList::new(p, "Bands"));
-        left.set_sizer(form.sizer(), true);
-
-        let form = Form::new(right);
+        let form = Form::new(panel);
         let kind = choice(&form, "&Type", TYPE);
         let frequency = Look {
             name: "Frequency",
@@ -228,13 +234,13 @@ impl Page {
             detent: None,
         };
         let sliders = [(FREQUENCY, frequency), (GAIN, gain), (Q, q)]
-            .map(|(field, look)| (field, slider(&form, &right, of_band(0, field), &look)));
+            .map(|(field, look)| (field, slider(&form, &panel, of_band(0, field), &look)));
         let slope = choice(&form, "&Slope", SLOPE);
         let channels = choice(&form, "C&hannels", CHANNELS);
         let bypass = form.check_box("B&ypass band");
-        right.set_sizer(form.sizer(), true);
+        let right = form;
 
-        let form = Form::new(below);
+        let form = Form::new(panel);
         let output_gain = Look {
             name: "Output gain",
             resolution: 0.01,
@@ -250,17 +256,17 @@ impl Page {
             detent: Some(100.0),
         };
         let output = [(OUTPUT_GAIN, output_gain), (GAIN_SCALE, scale)]
-            .map(|(index, look)| (index, slider(&form, &below, index, &look)));
+            .map(|(index, look)| (index, slider(&form, &panel, index, &look)));
         let invert = form.check_box("Invert &polarity");
         let bypass_all = form.check_box("Byp&ass equalizer");
-        below.set_sizer(form.sizer(), true);
+        let below = form;
 
         let column = BoxSizer::builder(Orientation::Vertical).build();
-        column.add(&left, 1, SizerFlag::Expand, 0);
-        column.add(&below, 0, SizerFlag::Expand, 0);
+        column.add_sizer(&left.sizer(), 1, SizerFlag::Expand, 0);
+        column.add_sizer(&below.sizer(), 0, SizerFlag::Expand, 0);
         let row = BoxSizer::builder(Orientation::Horizontal).build();
         row.add_sizer(&column, 1, SizerFlag::Expand, 0);
-        row.add(&right, 1, SizerFlag::Expand, 0);
+        row.add_sizer(&right.sizer(), 1, SizerFlag::Expand, 0);
         panel.set_sizer(row, true);
 
         let page = Rc::new(Self {
@@ -269,6 +275,8 @@ impl Page {
             edits: RefCell::new(edits),
             clipboard,
             list,
+            add,
+            delete,
             choices: [kind, slope, channels],
             sliders,
             bypass,
@@ -319,6 +327,19 @@ impl Page {
             };
             on(action);
             true
+        });
+
+        let on = page.clone();
+        self.add.on_click(move |_| on(&|p| p.run(Command::Add)));
+        let on = page.clone();
+        self.delete.on_click(move |_| {
+            on(&|p| {
+                p.run(Command::Delete);
+                // without a band left the button is disabled and cannot keep the focus
+                if p.selected().is_none() {
+                    p.focus();
+                }
+            });
         });
 
         for &(field, control) in &self.choices {
@@ -553,6 +574,7 @@ impl Page {
         }
         show_check(&self.bypass, values[STATE] == BYPASSED);
         enable(&self.bypass, band.is_some());
+        enable(&self.delete, band.is_some());
     }
 
     /// Fits the steps of the keys to the size of the number.

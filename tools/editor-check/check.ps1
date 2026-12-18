@@ -117,6 +117,45 @@ public static class Check {
         return rows;
     }
 
+    static string Stop(IntPtr w) {
+        var c = AutomationElement.FromHandle(w).Current;
+        return c.ControlType.ProgrammaticName.Replace("ControlType.", "") + " \"" + c.Name + "\"";
+    }
+
+    // everything the Tab key reaches, from the list until it comes back there
+    static List<string> TabStops(IntPtr window) {
+        PostMessage(window, 0x111, (IntPtr)6112, IntPtr.Zero); // Band List
+        Thread.Sleep(300);
+        var first = Focus(window); var now = first;
+        var stops = new List<string>();
+        do {
+            stops.Add(Stop(now));
+            var before = now;
+            PostMessage(before, 0x100, (IntPtr)9, (IntPtr)1);
+            Until("Tab moves on from " + Stop(before), () => {
+                var w = Focus(window); if (w == before || w == IntPtr.Zero) return null; now = w; return ""; });
+        } while (now != first && stops.Count < 40);
+        return stops;
+    }
+
+    static void Key(IntPtr window, int key, bool up) {
+        PostMessage(window, 0x100, (IntPtr)key, (IntPtr)1);
+        if (up) PostMessage(window, 0x101, (IntPtr)key, unchecked((IntPtr)(int)0xC0000001));
+    }
+
+    // goes to a button with the Tab key, from the list, and presses it with Space
+    static void Press(IntPtr window, string name) {
+        PostMessage(window, 0x111, (IntPtr)6112, IntPtr.Zero); // Band List
+        Until("the list", () => Stop(Focus(window)) == "List \"Bands\"" ? "" : null);
+        for (int i = 0; i < 3 && Stop(Focus(window)) != "Button \"" + name + "\""; i++) {
+            var before = Focus(window);
+            Key(before, 9, false);
+            Until("Tab to " + name, () => { var w = Focus(window); return w != before && w != IntPtr.Zero ? "" : null; });
+        }
+        if (Stop(Focus(window)) != "Button \"" + name + "\"") throw new Exception("Tab does not reach " + name);
+        Key(Focus(window), 32, true);
+    }
+
     static void Expect(string what, bool ok, Action<string> log, ref int failures) {
         log((ok ? "ok      " : "FAILED  ") + what);
         if (!ok) failures++;
@@ -177,6 +216,20 @@ public static class Check {
             for (int i = 0; i < 3; i++) PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
             Until("three times undone", () => Rows(root).Count == 2 ? "" : null);
             Expect("undo takes back bypass, frequency and the band", true, log, ref failures);
+
+            PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Next Band
+            var stops = TabStops(handle);
+            Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
+            Press(handle, "Add band");
+            Until("the button adds a band", () => Rows(root).Count == 3 ? "" : null);
+            for (int left = 2; left >= 0; left--) {
+                Press(handle, "Delete band");
+                Until("the button deletes a band", () => Rows(root).Count == left ? "" : null);
+            }
+            Until("the focus goes to the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            Expect("buttons add and delete bands", true, log, ref failures);
+            stops = TabStops(handle);
+            Expect("also without bands: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
 
             var second = Start(editorPath, "2");
             Expect("a second copy hands over and ends", second.WaitForExit(5000), log, ref failures);

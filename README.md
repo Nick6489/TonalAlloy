@@ -21,7 +21,7 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 
 | Key | What it does |
 |---|---|
-| Ctrl+N, or Insert in the list | Add a band |
+| Ctrl+N, Insert in the list, or the Add band button | Add a band |
 | Space in the list, or Ctrl+B | Bypass the band |
 | Enter in the list | Go to the band's settings |
 | Ctrl+L | Back to the list |
