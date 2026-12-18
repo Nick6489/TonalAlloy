@@ -37,3 +37,5 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "warn"
+# As in the workspace: several parallel arrays are clearer with an index.
+needless_range_loop = "allow"

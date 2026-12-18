@@ -1,106 +1,289 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The parameters, their values and their saved form.
+//!
+//! A parameter has an *identifier*, which projects and automation refer to and which never
+//! changes, and an *index*, its place in the list, which may. Values are *plain* (in Hz, dB and
+//! so on, or the number of a choice) or *normalized* to 0 to 1.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use tonal_alloy_dsp::BAND_COUNT;
 
-/// One host parameter. `id` is what projects and automation refer to: it never changes.
-pub struct Param {
-    pub id: u32,
-    pub name: &'static str,
-    pub unit: &'static str,
-    pub min: f64,
-    pub max: f64,
-    pub default: f64,
-    pub is_switch: bool,
+/// The values a parameter can have.
+#[derive(Clone, Copy)]
+pub enum Range {
+    Choice(&'static [&'static str]),
+    Linear(f64, f64),
+    /// Equal ratios are equal distances.
+    Log(f64, f64),
 }
 
-pub const BYPASS: usize = 0;
-pub const GAIN: usize = 1;
+/// A parameter, or the same parameter of every band.
+pub struct Field {
+    pub name: &'static str,
+    pub unit: &'static str,
+    pub range: Range,
+    pub default: f64,
+}
 
-pub static PARAMS: [Param; 2] = [
-    Param {
-        id: 0,
-        name: "Bypass",
-        unit: "",
-        min: 0.0,
-        max: 1.0,
-        default: 0.0,
-        is_switch: true,
-    },
-    Param {
-        id: 1,
-        name: "Gain",
-        unit: "dB",
-        min: -30.0,
-        max: 30.0,
-        default: 0.0,
-        is_switch: false,
-    },
+const fn field(name: &'static str, unit: &'static str, range: Range, default: f64) -> Field {
+    Field {
+        name,
+        unit,
+        range,
+        default,
+    }
+}
+
+const OFF_ON: Range = Range::Choice(&["Off", "On"]);
+
+/// The position in this list is the identifier. Only ever add at the end.
+static GLOBAL: [Field; 4] = [
+    field("Bypass", "", OFF_ON, 0.0),
+    field("Output Gain", "dB", Range::Linear(-30.0, 30.0), 0.0),
+    field("Gain Scale", "%", Range::Linear(-100.0, 200.0), 100.0),
+    field("Invert Polarity", "", OFF_ON, 0.0),
 ];
+pub const BYPASS: usize = 0;
+pub const OUTPUT_GAIN: usize = 1;
+pub const GAIN_SCALE: usize = 2;
+pub const INVERT: usize = 3;
 
+/// The position in this list is part of the identifier. Only ever add at the end, also to the
+/// choices.
+static BAND: [Field; 7] = [
+    field("State", "", Range::Choice(&["Off", "Bypassed", "On"]), 0.0),
+    field(
+        "Type",
+        "",
+        Range::Choice(&[
+            "Bell",
+            "Low Shelf",
+            "Low Pass",
+            "High Shelf",
+            "High Pass",
+            "Notch",
+            "Band Pass",
+            "Tilt Shelf",
+            "Flat Tilt",
+            "All Pass",
+            "Flat Gain",
+        ]),
+        0.0,
+    ),
+    field(
+        "Slope",
+        "",
+        Range::Choice(&[
+            "6 dB/oct",
+            "12 dB/oct",
+            "24 dB/oct",
+            "36 dB/oct",
+            "48 dB/oct",
+            "72 dB/oct",
+            "96 dB/oct",
+        ]),
+        1.0,
+    ),
+    field(
+        "Channels",
+        "",
+        Range::Choice(&["Stereo", "Left", "Right", "Mid", "Side"]),
+        0.0,
+    ),
+    field("Frequency", "Hz", Range::Log(10.0, 160_000.0), 1000.0),
+    field("Gain", "dB", Range::Linear(-30.0, 30.0), 0.0),
+    field(
+        "Q",
+        "",
+        Range::Log(0.025, 25.0),
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
+];
+pub const STATE: usize = 0;
+pub const TYPE: usize = 1;
+pub const SLOPE: usize = 2;
+pub const CHANNELS: usize = 3;
+pub const FREQUENCY: usize = 4;
+pub const GAIN: usize = 5;
+pub const Q: usize = 6;
+
+/// How many parameters there are.
+pub const COUNT: usize = GLOBAL.len() + BAND_COUNT * BAND.len();
+
+/// Identifiers per band: room for what later versions add.
+const IDS_PER_BAND: usize = 64;
+
+/// The index of a parameter of a band, both counted from 0.
+pub const fn of_band(band: usize, field: usize) -> usize {
+    GLOBAL.len() + band * BAND.len() + field
+}
+
+/// One parameter in the list.
+#[derive(Clone, Copy)]
+pub struct Param {
+    pub index: usize,
+    /// Counted from 0.
+    pub band: Option<usize>,
+    pub field: &'static Field,
+}
+
+/// The parameter at an index below [`COUNT`].
+pub fn param(index: usize) -> Param {
+    let (band, field) = match index.checked_sub(GLOBAL.len()) {
+        None => (None, &GLOBAL[index]),
+        Some(i) => (Some(i / BAND.len()), &BAND[i % BAND.len()]),
+    };
+    Param { index, band, field }
+}
+
+/// The index of the parameter with this identifier.
 pub fn index_of(id: u32) -> Option<usize> {
-    PARAMS.iter().position(|p| p.id == id)
+    let id = id as usize;
+    let (group, field) = (id / IDS_PER_BAND, id % IDS_PER_BAND);
+    match group.checked_sub(1) {
+        None => (field < GLOBAL.len()).then_some(field),
+        Some(band) => (band < BAND_COUNT && field < BAND.len()).then(|| of_band(band, field)),
+    }
 }
 
 impl Param {
-    /// The nearest value the parameter can have. Not a number becomes the default.
-    pub fn legal(&self, plain: f64) -> f64 {
-        if plain.is_nan() {
-            self.default
-        } else if self.is_switch {
-            f64::from(plain >= 0.5)
-        } else {
-            plain.clamp(self.min, self.max)
+    pub fn id(&self) -> u32 {
+        let id = match self.band {
+            None => self.index,
+            Some(band) => (band + 1) * IDS_PER_BAND + self.index - of_band(band, 0),
+        };
+        id as u32
+    }
+
+    pub fn name(&self) -> String {
+        match self.band {
+            None => self.field.name.into(),
+            Some(_) => format!("{} {}", self.group(), self.field.name),
         }
     }
 
-    pub fn to_plain(&self, normalized: f64) -> f64 {
-        self.legal(self.min + normalized * (self.max - self.min))
+    /// `Band 1` and so on; empty for the parameters of the whole equalizer.
+    pub fn group(&self) -> String {
+        self.band
+            .map_or(String::new(), |b| format!("Band {}", b + 1))
     }
 
-    pub fn to_normalized(&self, plain: f64) -> f64 {
-        (self.legal(plain) - self.min) / (self.max - self.min)
+    /// The number of steps between choices; 0 for a continuous parameter.
+    pub fn steps(&self) -> usize {
+        match self.field.range {
+            Range::Choice(names) => names.len() - 1,
+            _ => 0,
+        }
+    }
+
+    /// The nearest value the parameter can have. Not a number becomes the default.
+    pub fn legal(&self, plain: f64) -> f64 {
+        if plain.is_nan() {
+            return self.field.default;
+        }
+        match self.field.range {
+            Range::Choice(names) => plain.round().clamp(0.0, (names.len() - 1) as f64),
+            Range::Linear(min, max) | Range::Log(min, max) => plain.clamp(min, max),
+        }
+    }
+
+    pub fn to_plain(self, normalized: f64) -> f64 {
+        let n = normalized.clamp(0.0, 1.0);
+        self.legal(match self.field.range {
+            // every choice gets an equal share, as VST3 prescribes
+            Range::Choice(names) => (n * names.len() as f64).floor(),
+            Range::Linear(min, max) => min + n * (max - min),
+            Range::Log(min, max) => min * (max / min).powf(n),
+        })
+    }
+
+    pub fn to_normalized(self, plain: f64) -> f64 {
+        let x = self.legal(plain);
+        match self.field.range {
+            Range::Choice(names) => x / (names.len() - 1) as f64,
+            Range::Linear(min, max) => (x - min) / (max - min),
+            Range::Log(min, max) => (x / min).ln() / (max / min).ln(),
+        }
+    }
+
+    /// The value as CLAP hosts see it. They draw and step every parameter linearly, so a
+    /// logarithmic one is normalized; the others stay plain.
+    pub fn to_clap(self, plain: f64) -> f64 {
+        match self.field.range {
+            Range::Log(..) => self.to_normalized(plain),
+            _ => self.legal(plain),
+        }
+    }
+
+    pub fn clap_to_plain(&self, value: f64) -> f64 {
+        match self.field.range {
+            Range::Log(..) => self.to_plain(value),
+            _ => self.legal(value),
+        }
+    }
+
+    pub fn clap_range(&self) -> (f64, f64) {
+        match self.field.range {
+            Range::Choice(names) => (0.0, (names.len() - 1) as f64),
+            Range::Linear(min, max) => (min, max),
+            Range::Log(..) => (0.0, 1.0),
+        }
     }
 
     /// The value as text, without its unit.
     pub fn format(&self, plain: f64) -> String {
-        if self.is_switch {
-            return if plain >= 0.5 { "On" } else { "Off" }.into();
-        }
-        let text = format!("{plain:.2}");
+        let x = self.legal(plain);
+        let decimals = match (self.field.range, self.field.unit) {
+            (Range::Choice(names), _) => return names[x as usize].into(),
+            (_, "Hz") if x >= 1000.0 => 0,
+            (_, "Hz") if x >= 100.0 => 1,
+            (_, "dB" | "Hz") => 2,
+            (_, "%") => 1,
+            _ => 3,
+        };
+        let text = format!("{x:.decimals$}");
         // a value that rounds to zero has no sign
-        if text == "-0.00" { "0.00".into() } else { text }
+        match text.strip_prefix('-') {
+            Some(digits) if digits.bytes().all(|b| b"0.".contains(&b)) => digits.into(),
+            _ => text,
+        }
     }
 
-    /// Reads what [`format`](Self::format) writes, or a user: the unit may follow.
+    /// Reads what [`format`](Self::format) writes, or a user: the unit may follow, and
+    /// frequencies may be in kHz (`1.2k`, `1.2 kHz`).
     pub fn parse(&self, text: &str) -> Option<f64> {
-        let text = text.trim();
-        if self.is_switch {
-            return match text.to_ascii_lowercase().as_str() {
-                "on" | "1" => Some(1.0),
-                "off" | "0" => Some(0.0),
-                _ => None,
-            };
+        let text = text.trim().to_ascii_lowercase();
+        if let Range::Choice(names) = self.field.range {
+            let found = names.iter().position(|n| n.eq_ignore_ascii_case(&text))?;
+            return Some(found as f64);
         }
-        let number = text.strip_suffix(self.unit).unwrap_or(text).trim_end();
+        let unit = self.field.unit.to_ascii_lowercase();
+        let mut number = text.strip_suffix(&unit).unwrap_or(&text).trim_end();
+        let mut factor = 1.0;
+        if unit == "hz"
+            && let Some(n) = number.strip_suffix('k')
+        {
+            number = n.trim_end();
+            factor = 1000.0;
+        }
         let value: f64 = number.parse().ok()?;
-        value.is_finite().then(|| self.legal(value))
+        value.is_finite().then(|| self.legal(value * factor))
     }
 }
 
 /// A plain value of every parameter, readable and writable from any thread.
-pub struct Values([AtomicU64; PARAMS.len()]);
+pub struct Values([AtomicU64; COUNT]);
 
 impl Default for Values {
     fn default() -> Self {
         Self(std::array::from_fn(|i| {
-            AtomicU64::new(PARAMS[i].default.to_bits())
+            AtomicU64::new(param(i).field.default.to_bits())
         }))
     }
 }
 
-/// `TALT`, then a version, then pairs of identifier and value, little-endian.
-const MAGIC: [u8; 4] = *b"TALT";
+/// `TALO`, then a version, then pairs of identifier and value, little-endian.
+const MAGIC: [u8; 4] = *b"TALO";
 const STATE_VERSION: u32 = 1;
 
 impl Values {
@@ -109,14 +292,14 @@ impl Values {
     }
 
     pub fn set(&self, index: usize, plain: f64) {
-        self.0[index].store(PARAMS[index].legal(plain).to_bits(), Relaxed);
+        self.0[index].store(param(index).legal(plain).to_bits(), Relaxed);
     }
 
     pub fn save(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         out.extend(STATE_VERSION.to_le_bytes());
-        for (i, p) in PARAMS.iter().enumerate() {
-            out.extend(p.id.to_le_bytes());
+        for i in 0..COUNT {
+            out.extend(param(i).id().to_le_bytes());
             out.extend(self.get(i).to_le_bytes());
         }
         out
@@ -132,7 +315,7 @@ impl Values {
         if head[..4] != MAGIC || rest.len() % 12 != 0 {
             return false;
         }
-        let mut values = PARAMS.each_ref().map(|p| p.default);
+        let mut values: [f64; COUNT] = std::array::from_fn(|i| param(i).field.default);
         for pair in rest.as_chunks::<12>().0 {
             let [a, b, c, d, value @ ..] = *pair;
             if let Some(i) = index_of(u32::from_le_bytes([a, b, c, d])) {
@@ -150,47 +333,106 @@ impl Values {
 mod tests {
     use super::*;
 
+    /// Changing anything here breaks the projects and automation of users.
     #[test]
-    fn identifiers_never_change() {
-        assert_eq!(
-            PARAMS.each_ref().map(|p| (p.id, p.name)),
-            [(0, "Bypass"), (1, "Gain")]
-        );
+    fn identifiers_and_ranges_never_change() {
+        let described: Vec<_> = (0..of_band(1, 0))
+            .map(|i| {
+                let p = param(i);
+                (
+                    p.id(),
+                    p.name(),
+                    p.format(p.to_plain(0.0)),
+                    p.format(p.to_plain(1.0)),
+                )
+            })
+            .collect();
+        let expected = [
+            (0, "Bypass", "Off", "On"),
+            (1, "Output Gain", "-30.00", "30.00"),
+            (2, "Gain Scale", "-100.0", "200.0"),
+            (3, "Invert Polarity", "Off", "On"),
+            (64, "Band 1 State", "Off", "On"),
+            (65, "Band 1 Type", "Bell", "Flat Gain"),
+            (66, "Band 1 Slope", "6 dB/oct", "96 dB/oct"),
+            (67, "Band 1 Channels", "Stereo", "Side"),
+            (68, "Band 1 Frequency", "10.00", "160000"),
+            (69, "Band 1 Gain", "-30.00", "30.00"),
+            (70, "Band 1 Q", "0.025", "25.000"),
+        ]
+        .map(|(id, a, b, c)| (id, a.to_string(), b.to_string(), c.to_string()));
+        assert_eq!(described, expected);
+        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 6);
+        assert_eq!(param(COUNT - 1).name(), "Band 24 Q");
     }
 
     #[test]
-    fn text_goes_both_ways() {
-        let gain = &PARAMS[GAIN];
+    fn identifiers_lead_back() {
+        for i in 0..COUNT {
+            assert_eq!(index_of(param(i).id()), Some(i));
+        }
+        for id in [4, 63, 64 + 7, 25 * 64, u32::MAX] {
+            assert_eq!(index_of(id), None);
+        }
+    }
+
+    #[test]
+    fn every_value_survives_every_form() {
+        for i in 0..COUNT {
+            let p = param(i);
+            for n in 0..=100 {
+                let plain = p.to_plain(f64::from(n) / 100.0);
+                let near = |x: f64, by: f64| {
+                    assert!(
+                        (x - plain).abs() <= by * plain.abs().max(1.0),
+                        "{} {plain} {x}",
+                        p.name()
+                    );
+                };
+                near(p.to_plain(p.to_normalized(plain)), 1e-12);
+                near(p.clap_to_plain(p.to_clap(plain)), 1e-12);
+                near(p.parse(&p.format(plain)).unwrap(), 0.0051);
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_read_as_users_write_it() {
+        let f = param(of_band(0, FREQUENCY));
+        assert_eq!(f.parse("1.25 kHz"), Some(1250.0));
+        assert_eq!(f.parse("3K"), Some(3000.0));
+        assert_eq!(f.parse("80 hz"), Some(80.0));
+        assert_eq!(f.parse("1"), Some(10.0));
+        let gain = param(of_band(0, GAIN));
         assert_eq!(gain.parse(" -6.25 dB "), Some(-6.25));
-        assert_eq!(gain.parse("99"), Some(30.0));
         assert_eq!(gain.parse("loud"), None);
         assert_eq!(gain.parse("NaN"), None);
         assert_eq!(gain.format(-0.001), "0.00");
-        assert_eq!(gain.parse(&gain.format(12.5)), Some(12.5));
-        assert_eq!(PARAMS[BYPASS].parse("On"), Some(1.0));
+        assert_eq!(param(of_band(2, TYPE)).parse("high pass"), Some(4.0));
     }
 
     #[test]
     fn state_survives_versions_and_garbage() {
+        let gain = of_band(3, GAIN);
         let a = Values::default();
-        a.set(GAIN, -7.123_456_789);
+        a.set(gain, -7.123_456_789);
         let mut saved = a.save();
-        saved.extend(999u32.to_le_bytes());
+        saved.extend(9999u32.to_le_bytes());
         saved.extend(5.0f64.to_le_bytes());
         let b = Values::default();
         assert!(b.load(&saved));
-        assert_eq!(b.get(GAIN), -7.123_456_789);
+        assert_eq!(b.get(gain), -7.123_456_789);
 
         for bad in [
             &b""[..],
-            b"TALT",
+            b"TALO",
             b"something else entirely",
             &saved[..saved.len() - 1],
         ] {
             assert!(!b.load(bad));
-            assert_eq!(b.get(GAIN), -7.123_456_789);
+            assert_eq!(b.get(gain), -7.123_456_789);
         }
         assert!(b.load(&saved[..8]));
-        assert_eq!(b.get(GAIN), 0.0);
+        assert_eq!(b.get(gain), 0.0);
     }
 }

@@ -70,7 +70,13 @@ impl<R: Realization> Band<R> {
         self.takeover.remaining() > 0
     }
 
-    fn is_idle(&self) -> bool {
+    /// Samples until the band has finished fading in or out.
+    pub(crate) fn fade_remaining(&self) -> usize {
+        self.presence.remaining()
+    }
+
+    /// Off, and no longer fading out.
+    pub(crate) fn is_idle(&self) -> bool {
         self.state == BandState::Off && self.presence.remaining() == 0
     }
 
@@ -101,6 +107,17 @@ impl<R: Realization> Band<R> {
         } else {
             self.current.move_to(spec);
         }
+    }
+
+    /// Ends every fade and movement at once and forgets the signal: for the start of playback.
+    pub fn settle(&mut self) {
+        self.restart(self.spec());
+        let presence = if self.state == BandState::On {
+            1.0
+        } else {
+            0.0
+        };
+        self.presence = Ramp::at(presence);
     }
 
     fn restart(&mut self, spec: FilterSpec) {

@@ -9,16 +9,17 @@
 #![allow(non_snake_case, clippy::undocumented_unsafe_blocks)]
 
 use crate::engine::Engine;
-use crate::params::{BYPASS, PARAMS, Param, Values, index_of};
+use crate::params::{BYPASS, COUNT, Param, Values, index_of, param};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::slice;
+use tonal_alloy_dsp::BAND_COUNT;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
-const CLASS_ID: TUID = uid(0x6C1B_0E5A, 0x93F7_4D28, 0xA4D6_1F83, 0x5B72_C9E4);
+const CLASS_ID: TUID = uid(0x2E94_D7A1, 0x5B0C_4F6E, 0x9A31_C87D, 0xE046_1B59);
 
 /// What belongs to the user interface thread.
 struct Interface {
@@ -43,6 +44,7 @@ impl Class for Component {
         IAudioProcessor,
         IProcessContextRequirements,
         IEditController,
+        IUnitInfo,
     );
 }
 
@@ -235,7 +237,8 @@ impl IAudioProcessorTrait for Component {
     }
 
     unsafe fn getTailSamples(&self) -> uint32 {
-        0
+        // filters ring; a second covers all but the sharpest of the lowest
+        self.sample_rate.get() as uint32
     }
 }
 
@@ -292,56 +295,44 @@ impl Component {
         };
         let mut done = 0;
         if let Some(changes) = changes {
-            let mut after = -1;
-            loop {
-                // the next sample at which anything changes
-                let mut next = int32::MAX;
-                unsafe {
-                    each_point(&changes, |_, at, _| {
-                        if at > after {
-                            next = next.min(at)
-                        }
-                    })
-                };
-                if next == int32::MAX {
-                    break;
+            // the next point of each queue; a host sends at most one queue per parameter
+            let mut next_point = [0; COUNT];
+            let queues = unsafe { changes.getParameterCount() }.clamp(0, COUNT as int32);
+            // the parameter, sample offset and normalized value of a queue's next point
+            let peek = |queue: usize, point: int32| unsafe {
+                let queue = ComRef::from_raw(changes.getParameterData(queue as int32))?;
+                let (mut at, mut value) = (0, 0.0);
+                if point >= queue.getPointCount()
+                    || queue.getPoint(point, &mut at, &mut value) != kResultTrue
+                {
+                    return None;
                 }
+                Some((queue.getParameterId(), at.max(0), value))
+            };
+            loop {
+                let next = (0..queues as usize)
+                    .filter_map(|q| peek(q, next_point[q]))
+                    .map(|(_, at, _)| at)
+                    .min();
+                let Some(next) = next else { break };
                 let at = next.clamp(done, samples);
                 piece(engine, done, at);
                 done = at;
-                unsafe {
-                    each_point(&changes, |i, at, normalized| {
-                        if at == next {
-                            let plain = PARAMS[i].to_plain(normalized);
+                for q in 0..queues as usize {
+                    while let Some((id, at, normalized)) = peek(q, next_point[q])
+                        && at <= next
+                    {
+                        next_point[q] += 1;
+                        if let Some(i) = index_of(id) {
+                            let plain = param(i).to_plain(normalized);
                             self.values.set(i, plain);
                             engine.apply(i, plain);
                         }
-                    });
+                    }
                 }
-                after = next;
             }
         }
         piece(engine, done, samples);
-    }
-}
-
-/// Calls `f` with the parameter, sample offset and normalized value of every change.
-unsafe fn each_point(changes: &ComRef<IParameterChanges>, mut f: impl FnMut(usize, int32, f64)) {
-    unsafe {
-        for q in 0..changes.getParameterCount() {
-            let Some(queue) = ComRef::from_raw(changes.getParameterData(q)) else {
-                continue;
-            };
-            let Some(i) = index_of(queue.getParameterId()) else {
-                continue;
-            };
-            for p in 0..queue.getPointCount() {
-                let (mut at, mut value) = (0, 0.0);
-                if queue.getPoint(p, &mut at, &mut value) == kResultTrue {
-                    f(i, at.max(0), value);
-                }
-            }
-        }
     }
 }
 
@@ -366,23 +357,27 @@ impl IEditControllerTrait for Component {
     }
 
     unsafe fn getParameterCount(&self) -> int32 {
-        PARAMS.len() as int32
+        COUNT as int32
     }
 
     unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
-        let Some(p) = usize::try_from(index).ok().and_then(|i| PARAMS.get(i)) else {
+        if !(0..COUNT as int32).contains(&index) {
             return kInvalidArgument;
-        };
+        }
+        let p = param(index as usize);
         let info = unsafe { &mut *info };
-        info.id = p.id;
-        copy_wide(p.name, &mut info.title);
-        copy_wide(p.name, &mut info.shortTitle);
-        copy_wide(p.unit, &mut info.units);
-        info.stepCount = int32::from(p.is_switch);
-        info.defaultNormalizedValue = p.to_normalized(p.default);
-        info.unitId = 0;
+        info.id = p.id();
+        copy_wide(&p.name(), &mut info.title);
+        copy_wide(&p.name(), &mut info.shortTitle);
+        copy_wide(p.field.unit, &mut info.units);
+        info.stepCount = p.steps() as int32;
+        info.defaultNormalizedValue = p.to_normalized(p.field.default);
+        info.unitId = p.band.map_or(kRootUnitId, |b| b as int32 + 1);
         info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as int32;
-        if index as usize == BYPASS {
+        if p.steps() > 1 {
+            info.flags |= ParameterInfo_::ParameterFlags_::kIsList as int32;
+        }
+        if p.index == BYPASS {
             info.flags |= ParameterInfo_::ParameterFlags_::kIsBypass as int32;
         }
         kResultOk
@@ -394,7 +389,7 @@ impl IEditControllerTrait for Component {
         normalized: ParamValue,
         string: *mut String128,
     ) -> tresult {
-        let Some(p) = param(id) else {
+        let Some(p) = by_id(id) else {
             return kInvalidArgument;
         };
         copy_wide(&p.format(p.to_plain(normalized)), unsafe { &mut *string });
@@ -407,7 +402,7 @@ impl IEditControllerTrait for Component {
         string: *mut TChar,
         normalized: *mut ParamValue,
     ) -> tresult {
-        let Some(p) = param(id) else {
+        let Some(p) = by_id(id) else {
             return kInvalidArgument;
         };
         // the interface gives no length, but its strings have at most 128 units
@@ -426,24 +421,22 @@ impl IEditControllerTrait for Component {
     }
 
     unsafe fn normalizedParamToPlain(&self, id: ParamID, normalized: ParamValue) -> ParamValue {
-        param(id).map_or(0.0, |p| p.to_plain(normalized))
+        by_id(id).map_or(0.0, |p| p.to_plain(normalized))
     }
 
     unsafe fn plainParamToNormalized(&self, id: ParamID, plain: ParamValue) -> ParamValue {
-        param(id).map_or(0.0, |p| p.to_normalized(plain))
+        by_id(id).map_or(0.0, |p| p.to_normalized(plain))
     }
 
     unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
-        index_of(id).map_or(0.0, |i| {
-            PARAMS[i].to_normalized(self.interface.shown.get(i))
-        })
+        index_of(id).map_or(0.0, |i| param(i).to_normalized(self.interface.shown.get(i)))
     }
 
     unsafe fn setParamNormalized(&self, id: ParamID, normalized: ParamValue) -> tresult {
         let Some(i) = index_of(id) else {
             return kInvalidArgument;
         };
-        self.interface.shown.set(i, PARAMS[i].to_plain(normalized));
+        self.interface.shown.set(i, param(i).to_plain(normalized));
         kResultOk
     }
 
@@ -466,14 +459,96 @@ impl IEditControllerTrait for Component {
     }
 }
 
-fn param(id: ParamID) -> Option<&'static Param> {
-    index_of(id).map(|i| &PARAMS[i])
+fn by_id(id: ParamID) -> Option<Param> {
+    index_of(id).map(param)
+}
+
+/// One unit per band, which hosts may show as groups, below the root unit.
+impl IUnitInfoTrait for Component {
+    unsafe fn getUnitCount(&self) -> int32 {
+        BAND_COUNT as int32 + 1
+    }
+
+    unsafe fn getUnitInfo(&self, index: int32, info: *mut UnitInfo) -> tresult {
+        if !(0..=BAND_COUNT as int32).contains(&index) || info.is_null() {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        info.id = index;
+        info.programListId = kNoProgramListId;
+        if index == kRootUnitId {
+            info.parentUnitId = kNoParentUnitId;
+            copy_wide("Equalizer", &mut info.name);
+        } else {
+            info.parentUnitId = kRootUnitId;
+            copy_wide(&format!("Band {index}"), &mut info.name);
+        }
+        kResultOk
+    }
+
+    unsafe fn getProgramListCount(&self) -> int32 {
+        0
+    }
+
+    unsafe fn getProgramListInfo(&self, _: int32, _: *mut ProgramListInfo) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getProgramName(&self, _: ProgramListID, _: int32, _: *mut String128) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getProgramInfo(
+        &self,
+        _: ProgramListID,
+        _: int32,
+        _: vst3::Steinberg::Vst::CString,
+        _: *mut String128,
+    ) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn hasProgramPitchNames(&self, _: ProgramListID, _: int32) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getProgramPitchName(
+        &self,
+        _: ProgramListID,
+        _: int32,
+        _: int16,
+        _: *mut String128,
+    ) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getSelectedUnit(&self) -> UnitID {
+        kRootUnitId
+    }
+
+    unsafe fn selectUnit(&self, _: UnitID) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn getUnitByBus(
+        &self,
+        _: MediaType,
+        _: BusDirection,
+        _: int32,
+        _: int32,
+        _: *mut UnitID,
+    ) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn setUnitProgramData(&self, _: int32, _: int32, _: *mut IBStream) -> tresult {
+        kResultFalse
+    }
 }
 
 #[cfg(windows)]
 mod view {
     use super::*;
-    use crate::params::GAIN;
     use crate::window::{self, ButtonWindow};
     use std::ffi::CStr;
 
@@ -498,15 +573,15 @@ mod view {
     impl Interface {
         /// A complete gesture, which hosts record as automation and pass to the processor.
         fn edit(&self, index: usize, plain: f64) {
-            let p = &PARAMS[index];
+            let p = param(index);
             self.shown.set(index, plain);
             let Some(handler) = self.handler.borrow().clone() else {
                 return;
             };
             unsafe {
-                handler.beginEdit(p.id);
-                handler.performEdit(p.id, p.to_normalized(plain));
-                handler.endEdit(p.id);
+                handler.beginEdit(p.id());
+                handler.performEdit(p.id(), p.to_normalized(plain));
+                handler.endEdit(p.id());
             }
         }
     }
@@ -528,7 +603,9 @@ mod view {
             let interface = self.interface.clone();
             let on_press = Rc::new(move |owner| {
                 if window::ask(owner, crate::QUESTION) {
-                    interface.edit(GAIN, -6.0);
+                    for (i, plain) in crate::EXAMPLE {
+                        interface.edit(i, plain);
+                    }
                 }
             });
             let window = unsafe { ButtonWindow::new(parent, "Edit in Tonal Alloy", on_press) };
@@ -810,7 +887,7 @@ mod tests {
         let processor = component.to_com_ptr::<IComponent>().unwrap();
         let controller = processor.cast::<IEditController>().unwrap();
         unsafe {
-            assert_eq!(controller.getParameterCount(), 2);
+            assert_eq!(controller.getParameterCount(), 172);
             assert_eq!(controller.getParamNormalized(1), 0.5);
         }
     }

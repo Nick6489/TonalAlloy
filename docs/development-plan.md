@@ -211,8 +211,9 @@ Our needs are narrow: one effect, a fixed parameter list, one native button. Pha
 
 - `pluginval` 1.0.4 at strictness 10, editor tests included: passed.
 - `clap-validator` 0.4.1: 34 passed, none failed, 10 skipped because they concern features the plugin does not have. It found one real mistake on the way, a missing notice to the host after loading a state.
-- REAPER, tried by hand: the button is easy to reach in both formats, and in CLAP the press and the gain change work. But REAPER used Space for playback in both formats, and Enter did nothing in VST3. The plugin now takes these two keys, without Ctrl, Shift or Alt, while its button has the focus. A test imitates a host that keeps them for itself.
-- Still open: REAPER again after that change, Steinberg's own validator, and the button on macOS.
+- REAPER with a screen reader, tried by hand: the button is easy to reach. At first REAPER used Space for playback in both formats, and Enter did nothing in VST3. The plugin now takes these two keys, without Ctrl, Shift or Alt, while its button has the focus. After that everything worked in both formats: both keys, the focus after the dialog, playback by Space elsewhere, and the gain in a reopened project.
+
+**The decision is made: we keep this shell.** Still open are Steinberg's own validator and the button on macOS.
 
 ## Plugin and helper
 
@@ -228,10 +229,9 @@ Our needs are narrow: one effect, a fixed parameter list, one native button. Pha
 | Crate | Contents | State |
 |---|---|---|
 | `crates/design` | Specification, prototypes, digital design, responses | Phase 1, done |
-| `crates/dsp` | Filters, bands; later routing, dynamics, correction | Phase 1, done |
-| `crates/params` | Parameter list, stable identifiers, formatting, versioned state | Phase 2 |
-| `crates/protocol` | Messages between plugin and helper | Phase 2 |
-| `crates/plugin` | CLAP and VST3 shell, launch button | Trial |
+| `crates/dsp` | Filters, bands, routing; later dynamics and correction | Phase 2, working |
+| `crates/protocol` | Messages between plugin and helper; the parameter list moves here when the helper needs it | Phase 2 |
+| `crates/plugin` | CLAP and VST3 shell, parameter list, state, launch button | Phase 2, working |
 | `crates/helper` | wxDragon application | Phase 2 |
 | `crates/analysis` | Spectrum, loudness, curve fitting | Phase 5 |
 | `tools/reference-harness` | Runs the upstream code | Phase 1, done |
@@ -283,13 +283,16 @@ At rest the two are comparable, and each wins some cases. The last row is not fa
 - Tomás Oliveira e Silva, [Rational orthonormal functions](https://sweet.ua.pt/tos/bib/8.2.pdf), 1999. Concerns the pass scale filter; abstract only, to be read before Phase 3.
 - Darabundit and Abel, Conformal maps for the discretization of analog filters near the Nyquist limit, DAFx 2021. **Not read**: the server did not respond.
 
-## Phase 1 status
+## Status
 
-Done: the audit, the workspace, coefficient generation for all 11 types and 7 slopes, direct form and state variable processing, click-free bands, the verification suite, the benchmarks.
+Phase 1 is done: the audit, the workspace, coefficient generation for all 11 types and 7 slopes, direct form and state variable processing, click-free bands, the verification suite, the benchmarks.
 
-Next, in order:
+Phase 2 so far:
 
-1. The plugin shell trial.
-2. Multiband processing and channel routing.
-3. Parameters and state.
-4. The protocol, then the helper.
+- The plugin shell for CLAP and VST3, with a native button on Windows.
+- 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
+- 172 host parameters with fixed identifiers, grouped by band, and versioned state.
+
+The filter structure is not a parameter yet. All bands run in direct form, the reference's default. The parameter comes when there are more structures to choose from, because adding choices later would move the automation of existing projects.
+
+Next: the protocol between plugin and helper, then the helper with the band list.

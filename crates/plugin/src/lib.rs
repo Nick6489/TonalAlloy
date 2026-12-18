@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The plugin shell: one library that is both a CLAP and a VST3 plugin.
 //!
-//! This is the trial the development plan asks for before Phase 2 builds on it. It is a gain
-//! with a bypass and one native button. The audio path is the real one: 64-bit from the host's
-//! buffer to a [`Band`](tonal_alloy_dsp::Band) and back.
+//! The audio path is 64-bit from the host's buffer to the
+//! [`Equalizer`](tonal_alloy_dsp::Equalizer) and back. The plugin holds all state; its window
+//! has a single native button, which will open the editor.
 
 mod clap;
 mod engine;
@@ -12,13 +12,27 @@ mod vst;
 #[cfg(windows)]
 mod window;
 
-/// What hosts show. The trial must not be mistaken for the product.
-const NAME: &str = "Tonal Alloy Shell Trial";
+const NAME: &str = "Tonal Alloy";
 const VENDOR: &str = "Tonal Alloy contributors";
 const URL: &str = "https://github.com/Nick6489/TonalAlloy";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What the button asks, until there is an editor to open.
 #[cfg(windows)]
-const QUESTION: &str = "The editor does not exist yet. This trial only shows that the button works.\n\n\
-    Set the gain to -6 dB, to check that the host records the change as automation?";
+const QUESTION: &str = "The editor does not exist yet. Until then, every setting is in the host's \
+    list of parameters.\n\nTurn band 1 into a 12 dB bell at 1 kHz, so that there is something to \
+    hear?";
+
+/// What band 1 becomes if the answer is yes.
+#[cfg(windows)]
+const EXAMPLE: [(usize, f64); 6] = {
+    use params::*;
+    [
+        (of_band(0, TYPE), 0.0),
+        (of_band(0, SLOPE), 1.0),
+        (of_band(0, FREQUENCY), 1000.0),
+        (of_band(0, GAIN), 12.0),
+        (of_band(0, Q), 1.0),
+        (of_band(0, STATE), 2.0),
+    ]
+};

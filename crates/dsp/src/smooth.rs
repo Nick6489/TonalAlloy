@@ -91,6 +91,13 @@ impl Glide {
         }
     }
 
+    pub(crate) fn target(&self) -> f64 {
+        match self {
+            Self::Linear(ramp) => ramp.target(),
+            Self::Rounded { target, .. } => *target,
+        }
+    }
+
     pub(crate) fn is_moving(&self) -> bool {
         match self {
             Self::Linear(ramp) => ramp.remaining() > 0,
@@ -136,6 +143,10 @@ impl Ramp {
             step: 0.0,
             remaining: 0,
         }
+    }
+
+    pub(crate) fn target(&self) -> f64 {
+        self.target
     }
 
     /// Samples until the target; 0 at rest.

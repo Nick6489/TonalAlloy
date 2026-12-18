@@ -2,7 +2,7 @@
 //! The CLAP side.
 
 use crate::engine::Engine;
-use crate::params::{BYPASS, PARAMS, Values, index_of};
+use crate::params::{BYPASS, COUNT, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::params::*;
 use clack_extensions::state::{PluginState, PluginStateImpl};
@@ -23,7 +23,7 @@ pub struct Shell;
 pub struct Shared<'a> {
     values: Values,
     /// Changes made in the plugin's own window that the host has not heard of.
-    unreported: [AtomicBool; PARAMS.len()],
+    unreported: [AtomicBool; COUNT],
     #[cfg_attr(not(windows), allow(dead_code))]
     host: HostSharedHandle<'a>,
 }
@@ -57,17 +57,17 @@ impl Plugin for Shell {
 impl DefaultPluginFactory for Shell {
     fn get_descriptor() -> PluginDescriptor {
         use clack_plugin::plugin::features::*;
-        PluginDescriptor::new("io.github.nick6489.tonal-alloy.shell-trial", crate::NAME)
+        PluginDescriptor::new("io.github.nick6489.tonal-alloy", crate::NAME)
             .with_vendor(crate::VENDOR)
             .with_url(crate::URL)
             .with_version(crate::VERSION)
-            .with_features([AUDIO_EFFECT, STEREO])
+            .with_features([AUDIO_EFFECT, EQUALIZER, STEREO])
     }
 
     fn new_shared(host: HostSharedHandle<'_>) -> Result<Shared<'_>, PluginError> {
         Ok(Shared {
             values: Values::default(),
-            unreported: Default::default(),
+            unreported: [const { AtomicBool::new(false) }; COUNT],
             host,
         })
     }
@@ -92,15 +92,15 @@ impl Shared<'_> {
             return None;
         };
         let index = index_of(event.param_id()?.get())?;
-        Some((index, PARAMS[index].legal(event.value())))
+        Some((index, param(index).clap_to_plain(event.value())))
     }
 
     /// Reports our own changes as complete gestures, which hosts record as automation.
     fn report(&self, out: &mut OutputEvents) {
         for (i, unreported) in self.unreported.iter().enumerate() {
             if unreported.swap(false, Relaxed) {
-                let id = ClapId::new(PARAMS[i].id);
-                let value = self.values.get(i);
+                let id = ClapId::new(param(i).id());
+                let value = param(i).to_clap(self.values.get(i));
                 // a full queue loses the report, not the value
                 let _ = out.try_push(ParamGestureBeginEvent::new(0, id));
                 let _ = out.try_push(ParamValueEvent::new(0, id, Pckn::match_all(), value));
@@ -235,34 +235,38 @@ impl PluginAudioPortsImpl for MainThread<'_> {
 
 impl PluginMainThreadParams for MainThread<'_> {
     fn count(&self) -> u32 {
-        PARAMS.len() as u32
+        COUNT as u32
     }
 
     fn get_info(&self, index: u32, writer: &mut ParamInfoWriter) {
-        let Some(p) = PARAMS.get(index as usize) else {
+        let index = index as usize;
+        if index >= COUNT {
             return;
-        };
-        let mut flags = ParamInfoFlags::IS_AUTOMATABLE;
-        if p.is_switch {
-            flags |= ParamInfoFlags::IS_STEPPED;
         }
-        if index as usize == BYPASS {
+        let p = param(index);
+        let mut flags = ParamInfoFlags::IS_AUTOMATABLE;
+        if p.steps() > 0 {
+            flags |= ParamInfoFlags::IS_STEPPED | ParamInfoFlags::IS_ENUM;
+        }
+        if index == BYPASS {
             flags |= ParamInfoFlags::IS_BYPASS;
         }
+        let (min_value, max_value) = p.clap_range();
         writer.set(&ParamInfo {
-            id: ClapId::new(p.id),
+            id: ClapId::new(p.id()),
             flags,
             cookie: Default::default(),
-            name: p.name.as_bytes(),
-            module: b"",
-            min_value: p.min,
-            max_value: p.max,
-            default_value: p.default,
+            name: p.name().as_bytes(),
+            module: p.group().as_bytes(),
+            min_value,
+            max_value,
+            default_value: p.to_clap(p.field.default),
         });
     }
 
     fn get_value(&self, id: ClapId) -> Option<f64> {
-        Some(self.shared.values.get(index_of(id.get())?))
+        let i = index_of(id.get())?;
+        Some(param(i).to_clap(self.shared.values.get(i)))
     }
 
     fn value_to_text(
@@ -271,16 +275,17 @@ impl PluginMainThreadParams for MainThread<'_> {
         value: f64,
         writer: &mut ParamDisplayWriter,
     ) -> std::fmt::Result {
-        let p = &PARAMS[index_of(id.get()).ok_or(std::fmt::Error)?];
-        writer.write_str(&p.format(value))?;
-        if !p.unit.is_empty() {
-            write!(writer, " {}", p.unit)?;
+        let p = param(index_of(id.get()).ok_or(std::fmt::Error)?);
+        writer.write_str(&p.format(p.clap_to_plain(value)))?;
+        if !p.field.unit.is_empty() {
+            write!(writer, " {}", p.field.unit)?;
         }
         Ok(())
     }
 
     fn text_to_value(&self, id: ClapId, text: &CStr) -> Option<f64> {
-        PARAMS[index_of(id.get())?].parse(text.to_str().ok()?)
+        let p = param(index_of(id.get())?);
+        Some(p.to_clap(p.parse(text.to_str().ok()?)?))
     }
 
     fn flush(&self, input: &InputEvents, output: &mut OutputEvents) {
@@ -311,7 +316,6 @@ impl PluginStateImpl for MainThread<'_> {
 #[cfg(windows)]
 mod gui {
     use super::*;
-    use crate::params::GAIN;
     use crate::window::{self, ButtonWindow};
     use clack_extensions::gui::*;
     use std::rc::Rc;
@@ -364,8 +368,10 @@ mod gui {
             let shared = self.shared;
             let on_press = Rc::new(move |owner| {
                 if window::ask(owner, crate::QUESTION) {
-                    shared.values.set(GAIN, -6.0);
-                    shared.unreported[GAIN].store(true, Relaxed);
+                    for (i, plain) in crate::EXAMPLE {
+                        shared.values.set(i, plain);
+                        shared.unreported[i].store(true, Relaxed);
+                    }
                     if let Some(params) = shared.host.get_extension::<HostParams>() {
                         params.request_flush(&shared.host);
                     }
