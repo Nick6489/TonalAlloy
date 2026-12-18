@@ -1,0 +1,11 @@
+[package]
+name = "tonal-alloy-design"
+description = "Analog prototypes and de-cramped digital filter design for Tonal Alloy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

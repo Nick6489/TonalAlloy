@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/Nick6489/TonalAlloy"
+publish = false
+
+[workspace.dependencies]
+tonal-alloy-design = { path = "crates/design" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# Published fit constants keep the digits of the reference source.
+excessive_precision = "allow"
+# Sample loops run over several channels at once; indices say that best.
+needless_range_loop = "allow"
+
+[profile.release]
+codegen-units = 1
+
+# The tests run long signals through per-sample designs.
+[profile.test]
+opt-level = 2
