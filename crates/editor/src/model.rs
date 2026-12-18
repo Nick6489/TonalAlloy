@@ -61,6 +61,8 @@ pub struct Instance {
     pub id: u64,
     pub track: Track,
     pub values: Values,
+    /// The band heard alone. The plugin forgets it with the connection.
+    pub solo: Option<usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -79,6 +81,7 @@ impl Instance {
             id,
             track: Track::default(),
             values: std::array::from_fn(|i| param(i).field.default),
+            solo: None,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -144,6 +147,9 @@ impl Instance {
         }
         if b[STATE] == BYPASSED {
             line += ", bypassed";
+        }
+        if self.solo == Some(band) {
+            line += ", soloed";
         }
         line
     }
@@ -430,6 +436,17 @@ mod tests {
         ] {
             assert_eq!(frequency(hz), text);
         }
+    }
+
+    #[test]
+    fn the_soloed_band_says_so() {
+        let mut i = with(2, &[(STATE, BYPASSED)]);
+        i.solo = Some(2);
+        assert_eq!(
+            i.describe(2),
+            "3: Bell, 1 kHz, 0 dB, Q 0.71, bypassed, soloed"
+        );
+        assert!(!i.describe(1).contains("soloed"));
     }
 
     #[test]

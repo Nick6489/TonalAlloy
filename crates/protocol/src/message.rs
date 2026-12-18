@@ -8,7 +8,7 @@
 //! different versions can always tell each other that they do not match.
 
 /// The version of everything after the welcome. Both sides must have the same.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The longest frame anybody sends. Anything longer is not one of ours.
 const MAX_FRAME: usize = 1 << 16;
@@ -65,6 +65,9 @@ pub enum Message {
     Values(Vec<(u32, f64)>),
     /// From the editor.
     Edit(Edit),
+    /// From the editor: the band to hear alone, counted from 0. No parameter, so that it is
+    /// neither saved nor automated. It ends with the connection.
+    Solo(Option<usize>),
     /// From either side after a silence. Means nothing, and is never passed on.
     Alive,
 }
@@ -97,6 +100,11 @@ impl Message {
                 }
             }
             Self::Alive => out.push(7),
+            Self::Solo(band) => {
+                out.push(8);
+                let number = band.map_or(0, |b| b as u32 + 1);
+                out.extend(number.to_le_bytes());
+            }
             Self::Edit(edit) => {
                 let (kind, id, value) = match *edit {
                     Edit::Begin { id } => (4, id, 0.0),
@@ -163,6 +171,7 @@ impl Message {
                 })
             }
             7 => Self::Alive,
+            8 => Self::Solo((u32::from_le_bytes(take(rest)?) as usize).checked_sub(1)),
             _ => return None,
         };
         rest.is_empty().then_some(message)
@@ -217,6 +226,8 @@ mod tests {
                 value: -6.25,
             }),
             Message::Edit(Edit::End { id: 69 }),
+            Message::Solo(Some(23)),
+            Message::Solo(None),
             Message::Alive,
         ]
     }

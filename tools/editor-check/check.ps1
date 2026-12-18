@@ -127,7 +127,7 @@ public static class Check {
 
     // everything the Tab key reaches, from the list until it comes back there
     static List<string> TabStops(IntPtr window) {
-        PostMessage(window, 0x111, (IntPtr)6112, IntPtr.Zero); // Band List
+        PostMessage(window, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
         Thread.Sleep(300);
         var first = Focus(window); var now = first;
         var stops = new List<string>();
@@ -180,7 +180,7 @@ public static class Check {
 
     // goes to a button with the Tab key, from the list, and presses it with Space
     static void Press(IntPtr window, string name) {
-        PostMessage(window, 0x111, (IntPtr)6112, IntPtr.Zero); // Band List
+        PostMessage(window, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
         Until("the list", () => Stop(Focus(window)) == "List \"Bands\"" ? "" : null);
         for (int i = 0; i < 3 && Stop(Focus(window)) != "Button \"" + name + "\""; i++) {
             var before = Focus(window);
@@ -253,7 +253,7 @@ public static class Check {
             Until("three times undone", () => Rows(root).Count == 2 ? "" : null);
             Expect("undo takes back bypass, frequency and the band", true, log, ref failures);
 
-            PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Next Band
+            PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
             foreach (var step in new[] { new { name = "Frequency", small = 10.0, large = 100.0, at = new[] { "45", "990", "1000", "12000" } },
                                          new { name = "Q", small = 0.1, large = 1.0, at = new[] { "0.05", "0.95", "1", "12" } } }) {
                 var s = Find(root, ControlType.Slider, step.name);
@@ -264,7 +264,7 @@ public static class Check {
                         && range.Current.SmallChange == step.small && range.Current.LargeChange == step.large, log, ref failures);
                 }
             }
-            PostMessage(handle, 0x111, (IntPtr)6112, IntPtr.Zero); // Band List
+            PostMessage(handle, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
             Until("the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
             for (int i = 0; i < 6 && Stop(Focus(handle)) != "Slider \"Frequency\""; i++) {
                 var before = Focus(handle); Key(before, 9, false);
@@ -286,15 +286,30 @@ public static class Check {
             KeyWith(handle, up, true, false, "Shift selects in the number", () => Selection(Focus(handle)) != all);
             KeyWith(handle, 27, false, false, "Escape closes the number", () => Class(Focus(handle)) != "Edit");
             Expect("while a number is typed, Shift does not move the slider", Value(hz) == " = \"1000.000 Hz\"", log, ref failures);
+            // from a slider, since the list never rewrites the row that has the focus
+            Until("the slider has the focus", () => Stop(Focus(handle)) == "Slider \"Frequency\"" ? "" : null);
+            const int f6 = 0x75;
+            Func<string, ToggleState, bool> shows = (row, box) => Rows(root)[1].EndsWith("soloed") == (row == "2") && Rows(root)[0].EndsWith("soloed") == (row == "1")
+                && ((TogglePattern)Find(root, ControlType.CheckBox, "Solo band").GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState == box;
+            Func<string> last = () => { lock (edits) return edits.FindLast(x => x.Contains("solo")); };
+            KeyWith(handle, f6, false, false, "F6 solos", () => last() == "Drums: solo of band 2" && shows("2", ToggleState.On));
+            PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Previous Band
+            Until("the box is for the selected band", () => shows("2", ToggleState.Off) ? "" : null);
+            KeyWith(handle, f6, false, false, "F6 moves the solo", () => last() == "Drums: solo of band 1" && shows("1", ToggleState.On));
+            KeyWith(handle, f6, false, false, "F6 ends the solo", () => last() == "Drums: no solo" && shows("", ToggleState.Off));
+            Expect("F6 solos a band, moves to another and ends", true, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
             var stops = TabStops(handle);
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
             Press(handle, "Add band");
             Until("the button adds a band", () => Rows(root).Count == 3 ? "" : null);
+            KeyWith(handle, f6, false, false, "solo of the new band", () => last() == "Drums: solo of band 3");
             for (int left = 2; left >= 0; left--) {
                 Press(handle, "Delete band");
                 Until("the button deletes a band", () => Rows(root).Count == left ? "" : null);
             }
             Until("the focus goes to the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            Until("a deleted band is no longer soloed", () => last() == "Drums: no solo" ? "" : null);
             Expect("buttons add and delete bands", true, log, ref failures);
             stops = TabStops(handle);
             Expect("also without bands: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);

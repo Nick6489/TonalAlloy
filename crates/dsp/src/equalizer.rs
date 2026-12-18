@@ -3,9 +3,10 @@
 // abc6de9d (Copyright (C) 2026 zsliu98, AGPL-3.0).
 //! All bands together: routing, overall gain, polarity and bypass.
 
-use crate::band::{Band, BandState};
+use crate::band::{Band, BandState, fade_curve};
 use crate::filter::CHUNK;
 use crate::smooth::{Glide, Ramp, Smoothing};
+use crate::solo::{self, Solo};
 use tonal_alloy_design::{FilterSpec, GAIN_RANGE_DB, Realization, db_to_gain};
 
 /// How many bands an equalizer has.
@@ -48,6 +49,9 @@ struct Slot<R> {
 /// Memory is allocated when it is created and never again.
 pub struct Equalizer<R> {
     slots: Vec<Slot<R>>,
+    /// The band to hear alone.
+    soloed: Option<usize>,
+    solo: Solo<R>,
     gain_scale: f64,
     output_db: Glide,
     /// From 1 to -1 when the polarity is inverted.
@@ -75,6 +79,8 @@ impl<R: Realization> Equalizer<R> {
                     wanted_mode: ChannelMode::Stereo,
                 })
                 .collect(),
+            soloed: None,
+            solo: Solo::new(sample_rate, smoothing),
             gain_scale: 1.0,
             output_db: Glide::at(0.0, smoothing.path),
             polarity: Ramp::at(1.0),
@@ -105,6 +111,23 @@ impl<R: Realization> Equalizer<R> {
         } else {
             slot.settle(self.gain_scale);
         }
+        if self.soloed == Some(index) {
+            self.solo.go(self.choice());
+        }
+    }
+
+    /// Hears only what one band works on: that part of the input, before any band changes it
+    /// and without the output gain. A band that is off cannot be heard alone; a bypassed one
+    /// can. `None` ends it.
+    pub fn set_solo(&mut self, band: Option<usize>) {
+        self.soloed = band.filter(|b| *b < BAND_COUNT);
+        self.solo.go(self.choice());
+    }
+
+    fn choice(&self) -> Option<solo::Choice> {
+        let index = self.soloed?;
+        let slot = &self.slots[index];
+        (slot.state != BandState::Off).then_some((index, slot.spec, slot.wanted_mode))
     }
 
     /// Multiplies the gain in dB of every band. 1 changes nothing, 0 flattens, -1 inverts.
@@ -146,6 +169,7 @@ impl<R: Realization> Equalizer<R> {
             slot.settle(self.gain_scale);
             slot.band.settle();
         }
+        self.solo.settle();
         self.output_db = Glide::at(self.output_db.target(), self.smoothing.path);
         self.polarity = Ramp::at(self.polarity.target());
         self.presence = Ramp::at(self.presence.target());
@@ -175,6 +199,7 @@ impl<R: Realization> Equalizer<R> {
                 .iter()
                 .filter(|s| s.mode != s.wanted_mode)
                 .map(|s| s.band.fade_remaining())
+                .chain(self.solo.until_change())
                 .fold(CHUNK.min(len - start), usize::min)
                 .max(1);
             let mut piece = io.each_mut().map(|c| &mut c[start..start + n]);
@@ -183,7 +208,8 @@ impl<R: Realization> Equalizer<R> {
                 dry[..n].copy_from_slice(wet);
             }
             self.run_bands(&mut piece);
-            self.finish(&dry, &mut piece);
+            let solo = self.solo.render(&dry, n);
+            self.finish(&dry, solo.as_ref(), &mut piece);
             for slot in &mut self.slots {
                 if slot.mode != slot.wanted_mode && slot.band.is_idle() {
                     slot.settle(self.gain_scale);
@@ -228,13 +254,18 @@ impl<R: Realization> Equalizer<R> {
         }
     }
 
-    /// Output gain and polarity, then bypass.
-    fn finish<const C: usize>(&mut self, dry: &[[f64; CHUNK]; C], io: &mut [&mut [f64]; C]) {
+    /// Output gain and polarity, then solo, then bypass.
+    fn finish<const C: usize>(
+        &mut self,
+        dry: &[[f64; CHUNK]; C],
+        solo: Option<&[[f64; CHUNK]; C]>,
+        io: &mut [&mut [f64]; C],
+    ) {
         let n = io[0].len();
         let moving = self.output_db.is_moving()
             || self.polarity.remaining() > 0
             || self.presence.remaining() > 0;
-        if !moving {
+        if !moving && solo.is_none() {
             let gain = db_to_gain(self.output_db.next()) * self.polarity.next();
             let bypassed = self.presence.next() == 0.0;
             for (io, dry) in io.iter_mut().zip(dry) {
@@ -248,14 +279,14 @@ impl<R: Realization> Equalizer<R> {
         }
         for i in 0..n {
             let gain = db_to_gain(self.output_db.next()) * self.polarity.next();
-            let t = self.presence.next();
-            let k = t * t * (3.0 - 2.0 * t);
-            for (io, dry) in io.iter_mut().zip(dry) {
-                io[i] = if k == 1.0 {
-                    io[i] * gain
-                } else {
-                    dry[i] + k * (io[i] * gain - dry[i])
-                };
+            let k = fade_curve(self.presence.next());
+            let alone = solo.map_or(0.0, |_| fade_curve(self.solo.next_presence()));
+            for (c, io) in io.iter_mut().enumerate() {
+                let mut x = io[i] * gain;
+                if let Some(solo) = solo {
+                    x = mix(x, solo[c][i], alone);
+                }
+                io[i] = mix(dry[c][i], x, k);
             }
         }
     }
@@ -278,13 +309,18 @@ impl<R: Realization> Slot<R> {
     }
 }
 
-fn to_mid_side(left: &mut [f64], right: &mut [f64]) {
+/// From `a` to `b`, exact at both ends.
+fn mix(a: f64, b: f64, k: f64) -> f64 {
+    if k == 1.0 { b } else { a + k * (b - a) }
+}
+
+pub(crate) fn to_mid_side(left: &mut [f64], right: &mut [f64]) {
     for (l, r) in left.iter_mut().zip(right) {
         (*l, *r) = (0.5 * (*l + *r), 0.5 * (*l - *r));
     }
 }
 
-fn to_left_right(mid: &mut [f64], side: &mut [f64]) {
+pub(crate) fn to_left_right(mid: &mut [f64], side: &mut [f64]) {
     for (m, s) in mid.iter_mut().zip(side) {
         (*m, *s) = (*m + *s, *m - *s);
     }

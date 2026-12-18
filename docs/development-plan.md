@@ -309,6 +309,7 @@ Phase 2 so far:
 
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
+- Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
 - 172 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 The filter structure is not a parameter yet. All bands run in direct form, the reference's default. The parameter comes when there are more structures to choose from, because adding choices later would move the automation of existing projects.

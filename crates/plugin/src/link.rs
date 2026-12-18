@@ -23,6 +23,8 @@ pub trait Target: Send + Sync + 'static {
     fn value(&self, index: usize, is_running: bool) -> f64;
     /// The track the plugin is on.
     fn track(&self) -> Track;
+    /// Lets one band be heard alone, or all.
+    fn solo(&self, band: Option<usize>);
     /// Passes an edit to the host.
     fn edit(&self, edit: Edit);
 }
@@ -99,6 +101,8 @@ fn serve(mut connection: Connection, target: &dyn Target, instance: u64, stop: &
     for id in held {
         target.edit(Edit::End { id });
     }
+    // nor end a solo
+    target.solo(None);
 }
 
 fn talk(
@@ -123,6 +127,7 @@ fn talk(
             match message {
                 // another version says so in its own window
                 Message::Welcome { protocol } => is_welcome = protocol == PROTOCOL,
+                Message::Solo(band) if is_welcome => target.solo(band),
                 Message::Edit(edit) if is_welcome => {
                     match edit {
                         Edit::Begin { id } => held.push(id),
@@ -204,6 +209,7 @@ mod tests {
         blocks: AtomicU64,
         track: Mutex<Track>,
         edits: Mutex<Vec<Edit>>,
+        solo: Mutex<Option<usize>>,
     }
 
     impl Target for Plugin {
@@ -215,6 +221,9 @@ mod tests {
         }
         fn track(&self) -> Track {
             self.track.lock().unwrap().clone()
+        }
+        fn solo(&self, band: Option<usize>) {
+            *self.solo.lock().unwrap() = band;
         }
         fn edit(&self, edit: Edit) {
             self.edits.lock().unwrap().push(edit);
@@ -284,13 +293,15 @@ mod tests {
         assert!(got.contains(&Message::Values(vec![(id, 4.5)])), "{got:?}");
         assert!(got.contains(&Message::Track(drums)), "{got:?}");
 
-        // the editor dies while the user holds a slider
+        // the editor dies while the user holds a slider and a band is soloed
+        editor.send(&Message::Solo(Some(4)));
         editor.send(&Message::Edit(Edit::Begin { id }));
         editor.send(&Message::Edit(Edit::Set { id, value: -3.0 }));
         editor.poll().unwrap();
         until("no edit", || {
             (plugin.edits.lock().unwrap().len() == 2).then_some(())
         });
+        assert_eq!(*plugin.solo.lock().unwrap(), Some(4));
         drop(editor);
         until("not let go", || {
             (plugin.edits.lock().unwrap().len() == 3).then_some(())
@@ -303,6 +314,10 @@ mod tests {
                 Edit::End { id }
             ]
         );
+
+        until("still soloed", || {
+            plugin.solo.lock().unwrap().is_none().then_some(())
+        });
 
         // a new editor gets everything again, from the same instance
         let (_editor, again, all) = welcome(&listener);

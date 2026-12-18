@@ -14,6 +14,8 @@ Ported to Rust and modified in December 2026:
 | `crates/design/src/cascade.rs` | `filter_design/filter_design.hpp`, `helpers.hpp`, `ideal_filter/coeff/ideal_coeff.cpp` |
 | `crates/design/src/realize.rs` | `iir_filter/coeff/ivantsov_design.hpp`, `iir_filter/iir/iir_processor.hpp` |
 | `crates/dsp/src/filter.rs` | `iir_filter/iir/serial_iir.hpp`, in outline |
+| `crates/dsp/src/equalizer.rs` | The order of the channel groups, from `source/zlp/controller.cpp` |
+| `crates/dsp/src/solo.rs` | What a soloed band lets through, from `source/zlp/controller.cpp` |
 
 The files in `crates/design/tests/golden` and `crates/dsp/tests/golden` are output of the upstream code. `tools/reference-harness` compiles that code but does not contain it.
 

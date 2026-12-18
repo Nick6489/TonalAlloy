@@ -13,6 +13,7 @@ mod band;
 mod equalizer;
 mod filter;
 mod smooth;
+mod solo;
 
 pub use band::{Band, BandState};
 pub use equalizer::{BAND_COUNT, ChannelMode, Equalizer};

@@ -23,6 +23,7 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 |---|---|
 | Ctrl+N, Insert in the list, or the Add band button | Add a band |
 | Space in the list, or Ctrl+B | Bypass the band |
+| F6 | Solo the band: hear only the part of the sound it works on, before any band changes it |
 | Enter in the list | Go to the band's settings |
 | Ctrl+L | Back to the list |
 | Ctrl+Up, Ctrl+Down | Select another band from anywhere |
@@ -32,6 +33,8 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy a band, paste it as a new one, also in another tab |
 | Ctrl+Tab | Next track |
+
+Soloing a bell lets you hear its range. For a shelf, high pass or low pass it is the side that the band changes, and for a left, right, mid or side band only that part. One band at a time can be soloed. A solo is not saved with the project, and ends when you press F6 again, delete the band or close the editor.
 
 The arrow keys and Page Up and Page Down move a slider by the same amount at every value. Shift makes the small steps smaller and the large ones larger:
 

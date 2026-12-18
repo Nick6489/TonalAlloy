@@ -66,6 +66,10 @@ fn run(instance: u64, track: &Track) -> std::io::Result<()> {
                         }
                     }
                 }
+                Message::Solo(band) => match band {
+                    Some(band) => println!("{}: solo of band {}", track.name, band + 1),
+                    None => println!("{}: no solo", track.name),
+                },
                 _ => {}
             }
         }

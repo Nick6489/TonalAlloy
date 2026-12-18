@@ -204,6 +204,6 @@ impl<R: Realization> Band<R> {
 }
 
 /// Smoothstep: no corner at either end of a fade.
-fn fade_curve(t: f64) -> f64 {
+pub(crate) fn fade_curve(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }

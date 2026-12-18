@@ -8,7 +8,7 @@
 //! this file rely on.
 #![allow(non_snake_case, clippy::undocumented_unsafe_blocks)]
 
-use crate::engine::Engine;
+use crate::engine::{Engine, Solo};
 use crate::params::{BYPASS, COUNT, Param, Values, index_of, param};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
@@ -41,6 +41,7 @@ struct Shared {
     is_active: AtomicBool,
     blocks: AtomicU64,
     track: Mutex<Track>,
+    solo: Solo,
     /// What the editor did, for the thread of the user interface to pass on.
     #[cfg(windows)]
     edits: Mutex<Vec<Edit>>,
@@ -273,6 +274,7 @@ impl IAudioProcessorTrait for Component {
         };
         self.shared.blocks.fetch_add(1, Relaxed);
         engine.follow(&self.shared.values);
+        engine.solo(self.shared.solo.get());
         unsafe {
             if data.symbolicSampleSize == SymbolicSampleSizes_::kSample64 as int32 {
                 let io = outputs(data, |bus| bus.__field0.channelBuffers64);
@@ -671,6 +673,10 @@ mod view {
         fn track(&self) -> Track {
             let track = self.track.lock();
             track.unwrap_or_else(PoisonError::into_inner).clone()
+        }
+
+        fn solo(&self, band: Option<usize>) {
+            self.solo.set(band);
         }
 
         fn edit(&self, edit: Edit) {

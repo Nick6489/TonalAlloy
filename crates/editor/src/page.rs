@@ -18,7 +18,7 @@ use tonal_alloy_protocol::params::{
     BYPASS, CHANNELS, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Q, Range, SLOPE, STATE,
     TYPE, index_of, of_band, param,
 };
-use tonal_alloy_protocol::{Edit, Track};
+use tonal_alloy_protocol::{Edit, Message, Track};
 use wx_utils::form::Form;
 use wxdragon::prelude::*;
 
@@ -33,6 +33,7 @@ pub enum Command {
     Duplicate,
     Delete,
     Bypass,
+    Solo,
     Invert,
     Reset,
     SplitLeftRight,
@@ -44,7 +45,7 @@ pub enum Command {
 
 impl Command {
     /// Every command with its menu item and help.
-    pub const ALL: [(Self, &str, &str); 15] = [
+    pub const ALL: [(Self, &str, &str); 16] = [
         (Self::Undo, "&Undo\tCtrl+Z", "Take back the last change"),
         (
             Self::Redo,
@@ -72,6 +73,11 @@ impl Command {
             Self::Bypass,
             "&Bypass\tCtrl+B",
             "Silence the band, or let it be heard again",
+        ),
+        (
+            Self::Solo,
+            "S&olo\tF6",
+            "Hear only the part of the sound that the band works on",
         ),
         (
             Self::Invert,
@@ -123,7 +129,7 @@ const REST: Duration = Duration::from_millis(600);
 pub struct Page {
     panel: Panel,
     model: RefCell<Instance>,
-    edits: RefCell<Sender<Edit>>,
+    edits: RefCell<Sender<Message>>,
     clipboard: Rc<Cell<Option<Band>>>,
     list: QuietList<usize>,
     add: Button,
@@ -132,6 +138,7 @@ pub struct Page {
     choices: [(usize, Choice); 3],
     sliders: [(usize, ExactSlider); 3],
     bypass: CheckBox,
+    solo: CheckBox,
     /// Settings of the whole equalizer, by index.
     output: [(usize, ExactSlider); 2],
     switches: [(usize, CheckBox); 2],
@@ -236,7 +243,7 @@ impl Page {
     pub fn new(
         tabs: &Notebook,
         model: Instance,
-        edits: Sender<Edit>,
+        edits: Sender<Message>,
         clipboard: Rc<Cell<Option<Band>>>,
     ) -> Rc<Self> {
         let panel = Panel::builder(tabs).build();
@@ -284,6 +291,7 @@ impl Page {
         let slope = choice(&form, "&Slope", SLOPE);
         let channels = choice(&form, "C&hannels", CHANNELS);
         let bypass = form.check_box("B&ypass band");
+        let solo = form.check_box("S&olo band");
         let right = form;
 
         let form = Form::new(panel);
@@ -326,6 +334,7 @@ impl Page {
             choices: [kind, slope, channels],
             sliders,
             bypass,
+            solo,
             output,
             switches: [(INVERT, invert), (BYPASS, bypass_all)],
             held: RefCell::default(),
@@ -414,6 +423,8 @@ impl Page {
         }
         let (on, bypass) = (page.clone(), self.bypass);
         bypass.on_toggled(move |_| on(&|p| p.set_bypassed(bypass.is_checked())));
+        let (on, solo) = (page.clone(), self.solo);
+        solo.on_toggled(move |_| on(&|p| p.set_solo(p.selected().filter(|_| solo.is_checked()))));
         for &(index, control) in &self.switches {
             let on = page.clone();
             control.on_toggled(move |_| {
@@ -454,8 +465,10 @@ impl Page {
         }
     }
 
-    pub fn reconnect(&self, edits: Sender<Edit>) {
+    pub fn reconnect(&self, edits: Sender<Message>) {
         self.edits.replace(edits);
+        // the plugin has ended it, too
+        self.model.borrow_mut().solo = None;
         self.held.borrow_mut().clear();
         self.recent.borrow_mut().clear();
     }
@@ -468,7 +481,13 @@ impl Page {
 
     fn send(&self, edit: Edit) {
         // without a connection the tab is about to go
-        let _ = self.edits.borrow().send(edit);
+        let _ = self.edits.borrow().send(Message::Edit(edit));
+    }
+
+    fn set_solo(&self, band: Option<usize>) {
+        self.model.borrow_mut().solo = band;
+        let _ = self.edits.borrow().send(Message::Solo(band));
+        self.show_all(false);
     }
 
     /// One whole change, with undo.
@@ -575,6 +594,13 @@ impl Page {
     /// Shows everything. While automation `moves` values, the control with the focus stays as
     /// it is.
     fn show_all(&self, moves: bool) {
+        let is_gone = {
+            let model = self.model.borrow();
+            model.solo.is_some_and(|b| !model.bands().contains(&b))
+        };
+        if is_gone {
+            return self.set_solo(None);
+        }
         self.show_list();
         self.show_band(moves);
         let values = self.model.borrow().values;
@@ -618,6 +644,9 @@ impl Page {
         }
         show_check(&self.bypass, values[STATE] == BYPASSED);
         enable(&self.bypass, band.is_some());
+        let is_soloed = band.is_some() && self.model.borrow().solo == band;
+        show_check(&self.solo, is_soloed);
+        enable(&self.solo, band.is_some());
         enable(&self.delete, band.is_some());
     }
 
@@ -670,6 +699,17 @@ impl Page {
                 let is_bypassed = values[STATE] != BYPASSED;
                 self.set_bypassed(is_bypassed);
                 say(if is_bypassed { "Bypassed" } else { "On" });
+            }
+            Command::Solo => {
+                let is_soloed = self.model.borrow().solo == Some(band);
+                self.set_solo((!is_soloed).then_some(band));
+                let is_silent = self.model.borrow().values[BYPASS] >= 0.5;
+                // the words of OSARA
+                say(match (is_soloed, is_silent) {
+                    (true, _) => "Unsoloed",
+                    (false, false) => "Soloed",
+                    (false, true) => "Soloed, but the equalizer is bypassed",
+                });
             }
             Command::Invert => {
                 if !uses(values[TYPE], values[SLOPE]).gain {

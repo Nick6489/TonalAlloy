@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The CLAP side.
 
-use crate::engine::Engine;
+use crate::engine::{Engine, Solo};
 use crate::params::{BYPASS, COUNT, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::params::*;
@@ -40,6 +40,7 @@ struct Core {
     held: [AtomicU8; COUNT],
     blocks: AtomicU64,
     track: Mutex<Track>,
+    solo: Solo,
 }
 
 const BEGIN: u8 = 1;
@@ -94,6 +95,7 @@ impl DefaultPluginFactory for Shell {
                 held: [const { AtomicU8::new(0) }; COUNT],
                 blocks: AtomicU64::new(0),
                 track: Mutex::default(),
+                solo: Solo::default(),
             }),
             host,
         })
@@ -205,6 +207,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
     ) -> Result<ProcessStatus, PluginError> {
         self.shared.core.blocks.fetch_add(1, Relaxed);
         self.engine.follow(&self.shared.core.values);
+        self.engine.solo(self.shared.core.solo.get());
         let mut pair = audio
             .port_pair(0)
             .ok_or(PluginError::Message("no audio ports"))?;
@@ -425,6 +428,10 @@ mod gui {
         fn track(&self) -> Track {
             let track = self.core.track.lock();
             track.unwrap_or_else(PoisonError::into_inner).clone()
+        }
+
+        fn solo(&self, band: Option<usize>) {
+            self.core.solo.set(band);
         }
 
         fn edit(&self, edit: Edit) {

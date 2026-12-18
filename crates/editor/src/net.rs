@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 use std::thread::sleep;
 use std::time::Duration;
-use tonal_alloy_protocol::{Connection, Edit, Message, PROTOCOL, Track, listen};
+use tonal_alloy_protocol::{Connection, Message, PROTOCOL, Track, listen};
 use wx_utils::post_to_ui;
 
 /// What happens on a connection.
@@ -17,7 +17,7 @@ pub enum Event {
         instance: u64,
         track: Track,
         values: Vec<(u32, f64)>,
-        edits: Sender<Edit>,
+        edits: Sender<Message>,
     },
     Track(Track),
     Values(Vec<(u32, f64)>),
@@ -88,7 +88,7 @@ fn talk(connection: &mut Connection, post: &dyn Fn(Event)) -> std::io::Result<()
         }
         loop {
             match edits.try_recv() {
-                Ok(edit) => connection.send(&Message::Edit(edit)),
+                Ok(message) => connection.send(&message),
                 Err(TryRecvError::Empty) => break,
                 // another connection of the same instance has taken over
                 Err(TryRecvError::Disconnected) => return Ok(()),

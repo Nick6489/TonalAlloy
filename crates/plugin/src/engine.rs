@@ -2,16 +2,34 @@
 //! The audio side, the same for both formats.
 
 use crate::params::{self, COUNT, Values, of_band, param};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{BAND_COUNT, BandState, ChannelMode, Equalizer, MAX_CHANNELS, Smoothing};
 
 const CHUNK: usize = 256;
+
+/// The band to hear alone, as the editor tells the audio thread. Neither saved nor automated.
+#[derive(Default)]
+pub struct Solo(AtomicU8);
+
+impl Solo {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set(&self, band: Option<usize>) {
+        let number = band.filter(|b| *b < BAND_COUNT).map_or(0, |b| b as u8 + 1);
+        self.0.store(number, Relaxed);
+    }
+
+    pub fn get(&self) -> Option<usize> {
+        usize::from(self.0.load(Relaxed)).checked_sub(1)
+    }
+}
 
 pub struct Engine {
     equalizer: Equalizer<DirectForm>,
     values: [f64; COUNT],
     /// Bands to update before the next sample. Several changes at one moment make one update.
     changed: [bool; BAND_COUNT],
+    soloed: Option<usize>,
 }
 
 impl Engine {
@@ -20,6 +38,7 @@ impl Engine {
             equalizer: Equalizer::new(sample_rate, Smoothing::default()),
             values: std::array::from_fn(|i| param(i).field.default),
             changed: [false; BAND_COUNT],
+            soloed: None,
         };
         engine.follow(values);
         engine.update();
@@ -31,6 +50,15 @@ impl Engine {
     pub fn follow(&mut self, values: &Values) {
         for i in 0..COUNT {
             self.apply(i, values.get(i));
+        }
+    }
+
+    /// Hears one band alone, or all.
+    pub fn solo(&mut self, band: Option<usize>) {
+        if std::mem::replace(&mut self.soloed, band) != band {
+            // first what is already asked for: the band may be new
+            self.update();
+            self.equalizer.set_solo(band);
         }
     }
 
@@ -127,6 +155,28 @@ mod tests {
         for (name, mode) in names(params::CHANNELS).iter().zip(ChannelMode::ALL) {
             assert_eq!(name.to_string(), format!("{mode:?}"));
         }
+    }
+
+    #[test]
+    fn a_solo_is_heard_and_ends() {
+        let values = Values::default();
+        values.set(of_band(2, params::STATE), 2.0);
+        values.set(of_band(2, params::FREQUENCY), 8000.0);
+        let solo = Solo::default();
+        let mut engine = Engine::new(48_000.0, &values);
+        let mut level = |band| {
+            solo.set(band);
+            engine.solo(solo.get());
+            let mut low: Vec<f64> = (0..48_000)
+                .map(|i| (std::f64::consts::TAU * f64::from(i) / 480.0).sin())
+                .collect();
+            engine.process(&mut [&mut low]);
+            low[24_000..].iter().fold(0.0f64, |m, x| m.max(x.abs()))
+        };
+        assert!(level(Some(2)) < 0.05);
+        assert!((level(None) - 1.0).abs() < 1e-3);
+        // there is no such band
+        assert!((level(Some(24)) - 1.0).abs() < 1e-3);
     }
 
     /// From a saved state to the sound, in both sample formats.
