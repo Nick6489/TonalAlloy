@@ -211,7 +211,8 @@ Our needs are narrow: one effect, a fixed parameter list, one native button. Pha
 
 - `pluginval` 1.0.4 at strictness 10, editor tests included: passed.
 - `clap-validator` 0.4.1: 34 passed, none failed, 10 skipped because they concern features the plugin does not have. It found one real mistake on the way, a missing notice to the host after loading a state.
-- Still open: Steinberg's own validator, REAPER with NVDA, and the button on macOS.
+- REAPER, tried by hand: the button is easy to reach in both formats, and in CLAP the press and the gain change work. But REAPER used Space for playback in both formats, and Enter did nothing in VST3. The plugin now takes these two keys, without Ctrl, Shift or Alt, while its button has the focus. A test imitates a host that keeps them for itself.
+- Still open: REAPER again after that change, Steinberg's own validator, and the button on macOS.
 
 ## Plugin and helper
 

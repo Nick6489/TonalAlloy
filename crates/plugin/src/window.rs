@@ -11,12 +11,19 @@ use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleHandleExW,
 };
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, VK_CONTROL, VK_RETURN, VK_SHIFT, VK_SPACE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// What a press of the button does. It receives the window to attach dialogs to.
 pub type OnPress<'a> = Rc<dyn Fn(*mut c_void) + 'a>;
+
+/// Tells the container to run the press. It is posted, so that a dialog never opens inside the
+/// keyboard hook.
+const PRESSED: u32 = WM_APP + 1;
 
 const WIDTH: i32 = 280;
 const HEIGHT: i32 = 72;
@@ -46,6 +53,7 @@ pub fn ask(owner: *mut c_void, question: &str) -> bool {
 /// The window with the button. Dropping it removes it.
 pub struct ButtonWindow<'a> {
     window: HWND,
+    hook: HHOOK,
     font: HFONT,
     on_press: *mut OnPress<'a>,
     class: Vec<u16>,
@@ -102,6 +110,12 @@ impl<'a> ButtonWindow<'a> {
             let font = message_font(dpi);
             let this = Self {
                 window,
+                hook: SetWindowsHookExW(
+                    WH_GETMESSAGE,
+                    Some(keyboard_hook),
+                    null_mut(),
+                    GetCurrentThreadId(),
+                ),
                 font,
                 on_press,
                 class,
@@ -147,6 +161,7 @@ impl Drop for ButtonWindow<'_> {
         // SAFETY: the window goes first, so nothing can read the rest any more. The class
         // stays registered while other instances have windows of it.
         unsafe {
+            UnhookWindowsHookEx(self.hook);
             DestroyWindow(self.window);
             UnregisterClassW(self.class.as_ptr(), self.module);
             DeleteObject(self.font);
@@ -163,6 +178,11 @@ unsafe extern "system" fn container_proc(
 ) -> LRESULT {
     match message {
         WM_COMMAND if (w >> 16) as u32 == BN_CLICKED => {
+            // SAFETY: a message to our own window.
+            unsafe { PostMessageW(window, PRESSED, 0, 0) };
+            0
+        }
+        PRESSED => {
             // SAFETY: the pointer is set right after creation and valid until the window is
             // destroyed. Cloned, because a dialog may outlive this window.
             let on_press = unsafe {
@@ -189,6 +209,39 @@ unsafe extern "system" fn container_proc(
         // SAFETY: the arguments Windows gave us.
         _ => unsafe { DefWindowProcW(window, message, w, l) },
     }
+}
+
+/// Gives the button Space and Enter before the host can take them for shortcuts.
+///
+/// A host looks at every message before it passes it on. REAPER starts playback at Space even
+/// when a plugin's button has the focus, and swallows Enter in a VST3 plugin. This hook runs
+/// when the host fetches the message. Keys for other windows, other keys and combinations with
+/// Ctrl, Shift or Alt stay with the host.
+unsafe extern "system" fn keyboard_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && w == PM_REMOVE as WPARAM {
+        // SAFETY: for this kind of hook `l` points to the message being fetched.
+        unsafe {
+            let message = &mut *(l as *mut MSG);
+            let is_key = matches!(message.message, WM_KEYDOWN | WM_KEYUP)
+                && [VK_SPACE, VK_RETURN].contains(&(message.wParam as u16));
+            let ours = button_proc as *const () as isize;
+            if is_key
+                && GetWindowLongPtrW(message.hwnd, GWLP_WNDPROC) == ours
+                && GetKeyState(VK_CONTROL.into()) >= 0
+                && GetKeyState(VK_SHIFT.into()) >= 0
+            {
+                SendMessageW(
+                    message.hwnd,
+                    message.message,
+                    message.wParam,
+                    message.lParam,
+                );
+                message.message = WM_NULL;
+            }
+        }
+    }
+    // SAFETY: the arguments Windows gave us.
+    unsafe { CallNextHookEx(null_mut(), code, w, l) }
 }
 
 /// Makes Enter press the button, which otherwise only dialogs do.
@@ -249,6 +302,26 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    /// Handles all waiting messages as REAPER does: Space and Enter are the host's, whoever
+    /// has the focus. Returns how many of them it took.
+    fn run_greedy_host() -> usize {
+        let mut taken = 0;
+        // SAFETY: an ordinary message loop.
+        unsafe {
+            let mut message: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                let key = message.wParam as u16;
+                if message.message == WM_KEYDOWN && [VK_SPACE, VK_RETURN].contains(&key) {
+                    taken += 1;
+                    continue;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        taken
+    }
+
     #[test]
     fn the_button_is_a_standard_one_and_answers_mouse_and_keyboard() {
         let presses = Cell::new(0);
@@ -286,12 +359,20 @@ mod tests {
                 assert!(GetWindowLongPtrW(button, GWL_STYLE) as u32 & WS_TABSTOP != 0);
 
                 SendMessageW(button, BM_CLICK, 0, 0);
-                assert_eq!(presses.get(), 1);
-                SendMessageW(button, WM_KEYDOWN, VK_RETURN.into(), 1);
-                assert_eq!(presses.get(), 2);
-                // holding Enter down does not press again
-                SendMessageW(button, WM_KEYDOWN, VK_RETURN.into(), 1 | 1 << 30);
-                assert_eq!(presses.get(), 2);
+                run_greedy_host();
+                assert_eq!(presses.get(), 1, "mouse");
+                for (key, name) in [(VK_SPACE, "Space"), (VK_RETURN, "Enter")] {
+                    let before = presses.get();
+                    PostMessageW(button, WM_KEYDOWN, key.into(), 1);
+                    // the key repeats while it is held
+                    PostMessageW(button, WM_KEYDOWN, key.into(), 1 | 1 << 30);
+                    PostMessageW(button, WM_KEYUP, key.into(), 1 | 3 << 30);
+                    assert_eq!(run_greedy_host(), 0, "the host took {name}");
+                    assert_eq!(presses.get(), before + 1, "{name}");
+                }
+                // a key for the host's own window stays with the host
+                PostMessageW(host, WM_KEYDOWN, VK_SPACE.into(), 1);
+                assert_eq!(run_greedy_host(), 1);
 
                 drop(ours);
                 assert!(GetWindow(host, GW_CHILD).is_null());
