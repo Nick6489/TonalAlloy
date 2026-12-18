@@ -222,7 +222,7 @@ The helper application is the program `Tonal Alloy Editor`.
 - **One editor for all instances, with a tab for each.** A tab is called after the number and name of its track, and the tabs are in the order of the tracks. Every instance joins by itself when the host activates it. A crash of the editor affects no audio, because each plugin holds its own state, and a new editor finds all instances again within about a second.
 - **Track numbers** come from the host. VST3 defines a way to pass them; CLAP passes only the name.
 - **Starting it.** The button in the plugin's window starts the editor with the number of the instance. If one is running, [Doorbell](https://github.com/accessware/doorbell) hands the number over, and the running one comes to the front with that tab.
-- **Transport.** A named pipe, or a Unix domain socket, which only the same user can open. Namplivi uses a loopback TCP port and a secret token; a pipe needs neither.
+- **Transport.** A named pipe that only the same user can open, or a Unix domain socket in a folder that only the same user can open. Namplivi uses a loopback TCP port and a secret token; a pipe needs neither.
 - **Versions.** The form of a frame and the greeting never change, an idea from Namplivi, so that different versions can always tell each other that they do not match.
 - **Authority.** The plugin owns all state. The editor sends "begin, set, end", and the plugin passes it to the host as automation: directly in CLAP, and in VST3 through the thread of the user interface, as the standard demands.
 - **Threads.** Each instance has one thread for the connection. The audio thread exchanges parameters through atomics, and knows nothing of the editor.

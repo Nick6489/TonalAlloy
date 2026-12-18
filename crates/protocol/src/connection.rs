@@ -124,13 +124,16 @@ impl Listener {
     }
 }
 
-/// The name under which a user's editor listens.
-fn editor() -> String {
-    let user = ["USERNAME", "USER"]
+fn user() -> String {
+    ["USERNAME", "USER"]
         .iter()
         .find_map(|v| std::env::var(v).ok())
-        .unwrap_or_default();
-    format!("tonal-alloy-link-{user}")
+        .unwrap_or_default()
+}
+
+/// The name under which a user's editor listens.
+fn editor() -> String {
+    format!("tonal-alloy-link-{}", user())
 }
 
 /// Starts listening, as the editor.
@@ -171,12 +174,9 @@ pub fn listen_on(name: &str) -> io::Result<Listener> {
         let rights = widestring::u16cstr!("D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)");
         options.security_descriptor(SecurityDescriptor::deserialize(rights)?)
     };
+    // Doorbell keeps the editor to one copy, so an existing socket is a leftover
     #[cfg(unix)]
-    let options = {
-        use interprocess::os::unix::local_socket::ListenerOptionsExt;
-        // Doorbell keeps the editor to one copy, so an existing socket is a leftover
-        options.mode(0o600).try_overwrite(true)
-    };
+    let options = options.try_overwrite(true);
     Ok(Listener(options.create_sync()?))
 }
 
@@ -186,11 +186,22 @@ fn address(name: &str) -> io::Result<Name<'static>> {
     name.to_owned().to_ns_name::<GenericNamespaced>()
 }
 
+/// The socket is in a folder that only the user can open. macOS cannot restrict a socket itself.
 #[cfg(unix)]
 fn address(name: &str) -> io::Result<Name<'static>> {
     use interprocess::local_socket::GenericFilePath;
-    let folder = std::env::var_os("XDG_RUNTIME_DIR")
+    use std::fs::{DirBuilder, Permissions, set_permissions};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    // short, because macOS allows a path of 103 bytes and its temporary folder takes half
+    let folder = base.join(format!("ta-{}", user()));
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    // fails if the folder was there already and belongs to somebody else
+    set_permissions(&folder, Permissions::from_mode(0o700))?;
     folder
         .join(format!("{name}.sock"))
         .to_fs_name::<GenericFilePath>()
