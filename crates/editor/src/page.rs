@@ -178,6 +178,7 @@ fn slider(form: &Form<Panel>, parent: &Panel, index: usize, look: &Look) -> Exac
         .with_page_step(look.steps.1)
         .with_unit(p.field.unit)
         .with_mapping(mapping)
+        .with_value_label(true)
         .build()
         .expect("the ranges and steps are fixed and valid");
     let sides = SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;

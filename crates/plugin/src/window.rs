@@ -8,7 +8,9 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
-use windows_sys::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    ERROR_CANNOT_FIND_WND_CLASS, GetLastError, HMODULE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{COLOR_3DFACE, CreateFontIndirectW, DeleteObject, HFONT};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -16,9 +18,9 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_CONTROL, VK_RETURN, VK_SHIFT, VK_SPACE,
-};
+#[cfg(not(test))]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_RETURN, VK_SPACE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// What a press of the button does. It receives the window to attach dialogs to.
@@ -112,24 +114,32 @@ impl<'a> Container<'a> {
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
             };
-            // fails when another instance has registered it already, which is fine
-            RegisterClassW(&class_info);
             let title = wide(crate::NAME);
-            let window = CreateWindowExW(
-                // lets the host's Tab key reach the button
-                WS_EX_CONTROLPARENT,
-                class.as_ptr(),
-                title.as_ptr(),
-                style,
-                0,
-                0,
-                width,
-                height,
-                parent,
-                null_mut(),
-                module,
-                null(),
-            );
+            let mut window = null_mut();
+            // Another thread can remove the class with its last window just before ours is made.
+            // No lock: creating a window calls the host, which may come back here.
+            for _ in 0..100 {
+                // fails when another instance has registered it already, which is fine
+                RegisterClassW(&class_info);
+                window = CreateWindowExW(
+                    // lets the host's Tab key reach the button
+                    WS_EX_CONTROLPARENT,
+                    class.as_ptr(),
+                    title.as_ptr(),
+                    style,
+                    0,
+                    0,
+                    width,
+                    height,
+                    parent,
+                    null_mut(),
+                    module,
+                    null(),
+                );
+                if !window.is_null() || GetLastError() != ERROR_CANNOT_FIND_WND_CLASS {
+                    break;
+                }
+            }
             if window.is_null() {
                 drop(Box::from_raw(on_press));
                 return None;
@@ -286,6 +296,15 @@ unsafe extern "system" fn container_proc(
     }
 }
 
+/// Whether Ctrl or Shift is held. Alt makes other messages.
+#[cfg(not(test))]
+fn modifier_is_down() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { GetKeyState(VK_CONTROL.into()) < 0 || GetKeyState(VK_SHIFT.into()) < 0 }
+}
+#[cfg(test)]
+use tests::modifier_is_down;
+
 /// Gives the button Space and Enter before the host can take them for shortcuts.
 ///
 /// A host looks at every message before it passes it on. REAPER starts playback at Space even
@@ -302,8 +321,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, w: WPARAM, l: LPARAM) -> LRES
             let ours = button_proc as *const () as isize;
             if is_key
                 && GetWindowLongPtrW(message.hwnd, GWLP_WNDPROC) == ours
-                && GetKeyState(VK_CONTROL.into()) >= 0
-                && GetKeyState(VK_SHIFT.into()) >= 0
+                && !modifier_is_down()
             {
                 SendMessageW(
                     message.hwnd,
@@ -376,6 +394,24 @@ fn wide(text: &str) -> Vec<u16> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+
+    thread_local!(static MODIFIER: Cell<bool> = const { Cell::new(false) });
+    /// Stands in for the real keyboard, on which somebody may be typing meanwhile.
+    pub fn modifier_is_down() -> bool {
+        MODIFIER.get()
+    }
+
+    /// Takes this thread to a desktop without the real mouse and keyboard.
+    fn leave_the_desktop() {
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        let name = wide("TonalAlloyTest");
+        // SAFETY: the name ends in zero, and this thread has no windows yet.
+        unsafe {
+            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+            assert!(SetThreadDesktop(desktop) != 0);
+        }
+    }
 
     /// Handles all waiting messages as REAPER does: Space and Enter are the host's, whoever
     /// has the focus. Returns how many of them it took.
@@ -399,6 +435,7 @@ mod tests {
 
     #[test]
     fn the_button_is_a_standard_one_and_answers_mouse_and_keyboard() {
+        leave_the_desktop();
         let presses = Cell::new(0);
         let (class, title) = (wide("STATIC"), wide("host"));
         // SAFETY: the host window is ours, on this thread, and outlives the button window.
@@ -445,6 +482,11 @@ mod tests {
                     assert_eq!(run_greedy_host(), 0, "the host took {name}");
                     assert_eq!(presses.get(), before + 1, "{name}");
                 }
+                // a shortcut such as Shift+Space stays with the host
+                MODIFIER.set(true);
+                PostMessageW(button, WM_KEYDOWN, VK_SPACE.into(), 1);
+                assert_eq!(run_greedy_host(), 1);
+                MODIFIER.set(false);
                 // a key for the host's own window stays with the host
                 PostMessageW(host, WM_KEYDOWN, VK_SPACE.into(), 1);
                 assert_eq!(run_greedy_host(), 1);

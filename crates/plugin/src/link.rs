@@ -280,10 +280,9 @@ mod tests {
             got.extend(editor.poll().unwrap());
             (got.len() == 2).then_some(())
         });
-        assert_eq!(
-            got,
-            [Message::Values(vec![(id, 4.5)]), Message::Track(drums)]
-        );
+        // in either order: a report can fall between the two changes
+        assert!(got.contains(&Message::Values(vec![(id, 4.5)])), "{got:?}");
+        assert!(got.contains(&Message::Track(drums)), "{got:?}");
 
         // the editor dies while the user holds a slider
         editor.send(&Message::Edit(Edit::Begin { id }));
