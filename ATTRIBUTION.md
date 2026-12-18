@@ -1,0 +1,33 @@
+# Attribution
+
+Tonal Alloy is licensed under the GNU Affero General Public License, version 3 only. See `LICENSE.md`.
+
+## Derived from ZL Equalizer 2
+
+[ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer), Copyright (C) 2023-2026 [zsliu98](https://github.com/zsliu98), AGPL-3.0. Pinned at commit `abc6de9d722a5cdd0a52ddba35e26138d321ac52`.
+
+Ported to Rust and modified in December 2026:
+
+| Tonal Alloy | Upstream, under `source/dsp/filter` |
+|---|---|
+| `crates/design/src/map.rs` | `iir_filter/coeff/ivantsov_common.hpp`, `ivantsov_profiles.hpp`, `ivantsov_design.hpp`, including the fitted constants |
+| `crates/design/src/cascade.rs` | `filter_design/filter_design.hpp`, `helpers.hpp`, `ideal_filter/coeff/ideal_coeff.cpp` |
+| `crates/design/src/realize.rs` | `iir_filter/coeff/ivantsov_design.hpp`, `iir_filter/iir/iir_processor.hpp` |
+| `crates/dsp/src/filter.rs` | `iir_filter/iir/serial_iir.hpp`, in outline |
+
+The files in `crates/design/tests/golden` and `crates/dsp/tests/golden` are output of the upstream code. `tools/reference-harness` compiles that code but does not contain it.
+
+No upstream branding, logo or graphics are used. Tonal Alloy is not affiliated with or endorsed by ZL Audio.
+
+## Original
+
+- One factored design shared by all structures, instead of one design path per structure.
+- Parameter movement in `crates/dsp/src/smooth.rs`, and recovery from invalid input.
+- Crossfaded type, slope and bypass changes in `crates/dsp/src/band.rs`.
+- All tests, examples and the harness program.
+
+## Research
+
+- Yuriy Ivantsov, [On the ideal bilinear and biquadratic digital filter](https://ivantsovy.com/research/paper1.pdf), 2025.
+- Yuriy Ivantsov, [On the state space of a linear digital filter](https://ivantsovy.com/research/paper2.pdf), 2025.
+- Champ C. Darabundit and Jonathan S. Abel, Conformal maps for the discretization of analog filters near the Nyquist limit, DAFx 2021, cited by upstream.
