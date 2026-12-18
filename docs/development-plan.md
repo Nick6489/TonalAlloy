@@ -1,0 +1,271 @@
+# Tonal Alloy: technical development plan
+
+Written 18 December 2026, against ZL Equalizer 2 at commit `abc6de9d722a5cdd0a52ddba35e26138d321ac52` (17 December 2026).
+
+That commit is the development head that will become version 1.5.0. The last tagged release is 1.4.2. We pin the newer commit because 1.5.0 replaces the de-cramping algorithm, and it is the algorithm worth porting. It is not a finished release, so a later upstream fix may need porting too.
+
+Each statement about the reference carries its kind of evidence:
+
+- **Measured**: produced by running the unmodified upstream code through `tools/reference-harness`.
+- **Read**: established from the source, not measured.
+- **Concern**: theoretical, still to be measured.
+
+## Decisions in brief
+
+1. Port the filter design directly. It is the best part of the reference, and the port is verified.
+2. Redesign everything that happens when a parameter, type, slope or bypass changes.
+3. Keep the filter structure a global setting.
+4. Build a thin plugin shell of our own on `clack` (CLAP) and `vst3`, instead of adopting a framework. This needs a short trial before Phase 2 commits to it.
+5. Use one helper process for all plugin instances, over named pipes or Unix domain sockets.
+6. Move phase correction kernels off the audio thread, in double precision.
+
+## How the reference works
+
+### Filter design
+
+A digital biquad's squared magnitude is a ratio of quadratics in `cot²(π f / fs)`. The bilinear transform equates that variable with the analog `1 / f²`, which squeezes the response towards Nyquist. Ivantsov instead derives, in closed form, a pair of numbers that place the cutoff while leaving the response above zero at Nyquist, as an analog filter does. ZL Equalizer 2 adds small fitted corrections for each filter type, continues the map smoothly past Nyquist, and fits the notch separately so that its null is exact.
+
+Measured against the analog prototype at 48 kHz, Q 1, 12 dB of gain, over the range up to 20 kHz:
+
+| Filter | Frequency | This design, worst error | Bilinear transform, worst error |
+|---|---|---|---|
+| Bell | 1 kHz | 0.02 dB | 0.04 dB |
+| Bell | 10 kHz | 0.48 dB | 3.30 dB |
+| Bell | 16 kHz | 0.47 dB | 6.22 dB |
+| High shelf | 10 kHz | 0.22 dB | 1.34 dB |
+| High shelf | 16 kHz | 0.26 dB | 3.24 dB |
+| High pass | 16 kHz | 0.49 dB | 8.74 dB |
+
+The design is not perfect. Between 20 kHz and Nyquist the 16 kHz shelves are off by up to 1.1 dB. Low and band pass filters are off by up to about 2 dB far down their skirts. `cargo run --release -p tonal-alloy-design --example accuracy` prints all figures.
+
+### Arrangement of sections
+
+- Pass filters and shelves spread their Q over a Butterworth bank.
+- Bells steeper than 12 dB per octave are two opposite shelf banks, which gives a flat top.
+- Band pass and notch filters repeat one section.
+- Flat tilt is a row of first-order shelves two octaves apart.
+
+### Structures
+
+| Structure | What it is | Latency at 44.1 and 48 kHz |
+|---|---|---|
+| Minimum phase | Transposed direct form II | none |
+| State variable | Ivantsov's state-space form; the same response | none |
+| Parallel | Gentle bells and shelves as dry signal plus a scaled filter; everything else in series | none |
+| Matched phase | Minimum phase plus a spectral correction towards the analog magnitude and phase | 512 samples |
+| Mixed phase | The same, towards the analog magnitude at zero phase | 1024 samples |
+| Zero phase | The same, with a longer window | 8192 samples |
+
+The last three run the direct form filters and then a short-time Fourier transform with 75 % overlap (read). The correction fades in with frequency, so each mode is only true to its name above a certain point (read; at 48 kHz):
+
+| Mode | No correction below | Full correction above |
+|---|---|---|
+| Matched phase | 190 Hz | 3 kHz |
+| Mixed phase | 750 Hz | 6 kHz |
+| Zero phase | 6 Hz | 190 Hz |
+
+Bands with dynamics on receive no correction at all (read). Our documentation and labels must say both things.
+
+### Dynamics
+
+This is not conventional compression. The detector level moves the band's gain from a base value to a target value, where it stops, and no ratio is involved (read):
+
+1. The side signal is filtered, and its level taken as a peak or as a mix with a sliding RMS.
+2. Two channels are added as power, so identical channels read 3 dB higher than one.
+3. The position is `(level - (threshold - knee)) / (2 · knee)`, limited to 0 to 1 and then squared. At the threshold itself a quarter of the change has happened.
+4. An attack and release follower smooths the position. The stated time is the time to cover 99.8 %, not one time constant.
+5. Gain in dB is `base + (target - base) · position`, and the filter is redesigned for every sample.
+
+The relative threshold follows the broadband level with a 100 ms average updated once per block. The automatic threshold takes the median of a decaying histogram of 20 ms levels, and half the spread from the 10th to the 90th percentile as its knee.
+
+## What we found wrong, and what is only different
+
+### Clicks (measured)
+
+A 100 Hz sine at -6 dBFS passes while one setting changes. The figure is the peak above 4 kHz, where the sine has nothing.
+
+| Change | Reference, direct form | Reference, state variable | Tonal Alloy, direct form | Tonal Alloy, state variable |
+|---|---|---|---|---|
+| Filter type | -7 dBFS | -7 dBFS | -97 dBFS | -97 dBFS |
+| Slope | -13 dBFS | -13 dBFS | -105 dBFS | -105 dBFS |
+| Bypass | -7 dBFS | not recorded | -98 dBFS | -98 dBFS |
+| Gain, 0 to 12 dB | -83 dBFS | -46 dBFS | -121 dBFS | -87 dBFS |
+| Q, 0.5 to 8 | -75 dBFS | -37 dBFS | -124 dBFS | -87 dBFS |
+| Frequency, 100 Hz to 1 kHz | -105 dBFS | -112 dBFS | -105 dBFS | -112 dBFS |
+| Frequency, with dynamics on | -35 dBFS | -38 dBFS | Phase 3 | Phase 3 |
+
+Causes:
+
+- A new type or slope clears the filter's memory at once. We run the old and the new filter together for a 10 ms crossfade.
+- Bypass swaps output for input between two samples. We fade.
+- With dynamics on, frequency and Q jump to their targets. This confirms the suspicion in the project brief.
+- Gain and Q move in a straight line over 1 ms. Making the line longer helps little, only 6 dB per doubling, because the click comes from its corners. We use a path without corners.
+
+The state variable form is usually recommended for modulation. Here it is louder than the direct form when gain or Q moves, and quieter when frequency moves. Neither is better in general.
+
+The trade is time. A gain change now takes 10 ms and a Q change 20 ms, instead of 1 ms.
+
+### Other defects (read)
+
+- Automatic gain control clips the output at 0 dBFS. Tonal Alloy never clips.
+- Automatic gain control and the relative threshold update once per block, so their behaviour depends on the host's block size.
+- Every parameter change restarts all running ramps of the band, so their length depends on the block size too. Ours do not, and a test proves identical output for any block size.
+- Correction kernels are computed on the audio thread.
+- Phase correction runs in single precision, although the filters around it use double.
+- A first-order bell, notch or band pass silently does nothing. We use the gentlest slope that exists.
+
+### Concerns to measure in Phase 4
+
+- The correction multiplies spectra without zero padding, so its tail wraps around in time. The windows reduce this; how much remains audible is unknown.
+- Kernels change without a crossfade beyond the overlap of the windows.
+
+### Design choices we respect
+
+- Filter frequencies up to 160 kHz, beyond Nyquist.
+- A shelf's Q acting at half strength.
+- The latency of the corrected modes. It follows from the mathematics.
+
+## Retain, port or redesign
+
+| Component | Decision | Phase |
+|---|---|---|
+| Filter design, prototypes, section arrangement | Direct port. Done and verified | 1 |
+| Direct and state variable forms | Direct port. Done and verified | 1 |
+| Parameter movement, type and slope changes, bypass | Redesigned. Done | 1 |
+| Pass scale (partial strength for pass filters, new in 1.5.0) | Port later. Not in the brief, and used by upstream presets | 3 |
+| Channel routing | Port the order of processing, redesign the code | 2 |
+| Detector, transfer curve, follower | Direct port first, then selectable channel linking | 3 |
+| Relative and automatic threshold | Port, made independent of block size | 3 |
+| Parallel structure | Direct port | 3 |
+| Phase correction | Port the targets, redesign the engine | 4 |
+| Static gain compensation | Replace the fitted estimate by the real combined response | 5 |
+| Loudness matching | Port (gated, K-weighted) | 5 |
+| Adaptive gain | Redesign: loudness-based, adjustable time, no clipper | 5 |
+| EQ matching | Port the greedy fit with Levenberg-Marquardt refinement | 5 |
+| JUCE, GUI, SIMD layer | Not used | none |
+
+### Practical improvements
+
+- Frequency and Q that keep moving while dynamics are on. Redesigning a bell costs about 110 ns per sample (from the last benchmark row), so 24 bands moving all the time would take about 13 % of one core at 48 kHz.
+- Correction kernels built on a worker thread, swapped with a crossfade, in double precision.
+- Selectable correction length. Longer windows reach lower, at the price of latency, which can be stated exactly.
+- Detector linking by maximum, average, independent channels or a blend.
+
+### Needs research
+
+- How far SIMD lowers that cost for steep bands, whose design is several times as expensive.
+- Phase correction for bands with dynamics on. It may not be worth solving.
+- Loudness-based adaptive gain that does not audibly pump.
+
+### A structure per band
+
+Direct form and state variable have the same response, so mixing those two is safe. Parallel bands all read the same dry input, and phase correction delays the whole signal and covers all bands at once. A choice per band would make the combined result hard to predict. **The structure stays global**, as the brief prefers in that case.
+
+## Libraries
+
+| Need | Choice | Licence | Notes |
+|---|---|---|---|
+| CLAP | `clack` 0.2 | MIT or Apache-2.0 | 64-bit buffers |
+| VST3 | `vst3` 0.3 | MIT or Apache-2.0 | Raw interfaces; the shell is ours to write |
+| Windows | `wxdragon` 0.9.25 | MIT or Apache-2.0 | The version QuietList and ExactSlider need |
+| Value controls | `exact-slider` 0.1 | MIT | Detent on the 0 key, Enter to type |
+| Band list | `quiet-list` 0.1.2 | MIT | On Windows it draws itself and describes itself through AccessKit |
+| Speech | `prismer` 0.1.7 | MIT; Prism itself is MPL-2.0 | Only where a native control cannot speak |
+| IPC | `interprocess` 2.4 | 0BSD or Apache-2.0 | Named pipes and Unix domain sockets |
+| FFT | `realfft` 3.5 | MIT | Phase 4; to be compared with upstream's `zldsp_fft` (Apache-2.0) |
+
+The design and DSP crates depend on nothing but the Rust standard library.
+
+### Why not a plugin framework
+
+| Framework | 64-bit host audio | Licence with AGPL code | Verdict |
+|---|---|---|---|
+| NIH-plug | No, 32-bit only | Compatible | Fails the precision requirement |
+| Truce 1.0.1 | No | Compatible (MIT or Apache-2.0) | Old, and fails the same requirement |
+| Truce 1.0.2 and later | Yes in 7.0.2 | Doubtful | See below |
+| CLAP wrapped as VST3 by `clap-wrapper` | No | Compatible (MIT) | Fails the same requirement |
+| `clack` with `vst3` | Yes for CLAP; ours to write for VST3 | Compatible | **Recommended** |
+
+Since 1.0.2 Truce adds a restriction on offering it as a commercial framework. It does not affect plugins. But AGPL section 7 does not allow further restrictions on a combined work, and because our filter design belongs to ZL Audio's author, we cannot grant an exception. This is an engineer's reading and not legal advice. If Truce's maintainers offered plain MIT or Apache-2.0 terms, Truce 7 would be the least work and worth reconsidering.
+
+Our needs are narrow: one effect, a fixed parameter list, one native button. Phase 2 starts with a trial: a gain plugin with that button, checked with `clap-validator`, `pluginval`, Steinberg's validator and REAPER. If it does not pass, we revisit this choice before building on it.
+
+## Plugin and helper
+
+- **One helper for all instances.** Namplivi works this way and it suits keyboard users: one window, one place to switch between tracks. A crash affects every open editor but no audio, because each plugin holds its own state.
+- **Transport.** Namplivi uses a loopback TCP port and a secret token. We use a named pipe or Unix domain socket restricted to the current user, so that no port is opened.
+- **Handshake.** We keep Namplivi's good idea that the frame format and the first message never change, so different versions can always tell each other they do not match.
+- **Authority.** The plugin owns all state. The helper sends requests such as "begin gesture, set, end gesture", and the plugin passes them to the host as automation.
+- **Threads.** The audio thread exchanges parameters through atomics and analysis data through a bounded ring. It never waits.
+- **Launch.** The plugin window has one native button, "Edit in Tonal Alloy". Each instance has a random identifier, stored only while it runs, so duplicated tracks never collide.
+
+## Workspace
+
+| Crate | Contents | State |
+|---|---|---|
+| `crates/design` | Specification, prototypes, digital design, responses | Phase 1, done |
+| `crates/dsp` | Filters, bands; later routing, dynamics, correction | Phase 1, done |
+| `crates/params` | Parameter list, stable identifiers, formatting, versioned state | Phase 2 |
+| `crates/protocol` | Messages between plugin and helper | Phase 2 |
+| `crates/plugin` | CLAP and VST3 shell, launch button | Phase 2 |
+| `crates/helper` | wxDragon application | Phase 2 |
+| `crates/analysis` | Spectrum, loudness, curve fitting | Phase 5 |
+| `tools/reference-harness` | Runs the upstream code | Phase 1, done |
+
+Crates are created when they have something in them. Parameter identifiers will be fixed numbers, `band · 64 + field`, written out in the source and covered by a test, so that no refactoring can move them.
+
+## How correctness is established
+
+1. **Against the reference.** 1,116 filters from unmodified upstream code, at the corners of the range and at random points. Worst coefficient difference: 1.6e-15 relative. The same noise through both, at rest and in motion, nulls to -272 dB or better.
+2. **Against the definition.** Gains, slopes, nulls, all-pass flatness and stability over the whole parameter range at seven sample rates, 8 to 768 kHz.
+3. **Against misuse.** Clicks, block sizes, random automation, an hour of noise, levels over full scale, infinities, values that are not numbers, denormals.
+4. **In hosts**, from Phase 2: validators, DAWs, and NVDA and VoiceOver by hand.
+
+A tolerance is set from a measurement and says which. Where we differ from upstream on purpose, the test measures our behaviour and this document records both.
+
+## Performance
+
+Nanoseconds per stereo frame on a Ryzen 9 3900XT; lower is better. Upstream was built with clang through Zig, `-O3 -march=native`, not with its own release settings.
+
+| Workload | Reference | Tonal Alloy |
+|---|---|---|
+| 1 bell, direct form | 4.0 | 3.0 |
+| 24 bells, direct form | 90.5 | 68.8 |
+| 24 bells, state variable | 85.3 | 92.0 |
+| 96 dB high pass, direct form | 19.5 | 22.3 |
+| 96 dB high pass, state variable | 45.6 | 30.7 |
+| 24 bells, Q moving for 1 ms per block, direct form | 1474 | 318 |
+
+At rest the two are comparable, and each wins some cases. The last row is not faster arithmetic: we stop redesigning when the value arrives, while the reference continues to the end of the block. With our default 20 ms Q path we redesign for longer than this row shows.
+
+24 bells at rest use 0.3 % of one core at 48 kHz. SIMD is not urgent for static bands.
+
+## Risks
+
+| Risk | Consequence | Response |
+|---|---|---|
+| Our own VST3 shell | More work, host quirks | Trial before commitment; Truce if its licence allows |
+| AGPL origin | No closed or differently licensed version, ever | Accepted; stated in the README |
+| AGPL version | Upstream grants version 3 only | We use `AGPL-3.0-only` |
+| Upstream moves | Pinned behaviour becomes outdated | The harness makes a new comparison one command |
+| QuietList draws itself on Windows | The brief excludes owner-drawn controls without accessibility | It is exposed through AccessKit; test with NVDA early, native list as fallback |
+| Upstream gains accessibility | The pinned commit already contains an accessibility layer of about 2,200 lines | Our case rests on native controls, keyboard workflow and click-free operation |
+| Young dependencies | Breaking changes | Exact versions in the lock file |
+
+## Sources
+
+- Yuriy Ivantsov, [On the ideal bilinear and biquadratic digital filter](https://ivantsovy.com/research/paper1.pdf), 2025, revised 2026. Read for the first- and second-order derivations.
+- Yuriy Ivantsov, [On the state space of a linear digital filter](https://ivantsovy.com/research/paper2.pdf), 2025, revised 2026. Read in part.
+- Tomás Oliveira e Silva, [Rational orthonormal functions](https://sweet.ua.pt/tos/bib/8.2.pdf), 1999. Concerns the pass scale filter; abstract only, to be read before Phase 3.
+- Darabundit and Abel, Conformal maps for the discretization of analog filters near the Nyquist limit, DAFx 2021. **Not read**: the server did not respond.
+
+## Phase 1 status
+
+Done: the audit, the workspace, coefficient generation for all 11 types and 7 slopes, direct form and state variable processing, click-free bands, the verification suite, the benchmarks.
+
+Next, in order:
+
+1. The plugin shell trial.
+2. Multiband processing and channel routing.
+3. Parameters and state.
+4. The protocol, then the helper.
