@@ -33,14 +33,16 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy a band, paste it as a new one, also in another tab |
 | Ctrl+Tab | Next track |
 
-The arrow keys and Page Up and Page Down move a slider by the same amount at every value:
+The arrow keys and Page Up and Page Down move a slider by the same amount at every value. Shift makes the small steps smaller and the large ones larger:
 
-| Slider | Arrow keys | Page Up, Page Down |
-|---|---|---|
-| Frequency | 10 Hz | 100 Hz |
-| Gain, output gain | 0.5 dB | 3 dB |
-| Q | 0.1 | 1 |
-| Gain scale | 1 % | 10 % |
+| Slider | Ctrl+Shift+arrow | Shift+arrow | Arrow | Page Up, Page Down | Shift+Page Up, Page Down |
+|---|---|---|---|---|---|
+| Frequency | 0.1 Hz | 1 Hz | 10 Hz | 100 Hz | 1000 Hz |
+| Gain, output gain | 0.01 dB | 0.1 dB | 0.5 dB | 3 dB | 10 dB |
+| Q | 0.001 | 0.01 | 0.1 | 1 | 5 |
+| Gain scale | 0.01 % | 0.1 % | 1 % | 10 % | 50 % |
+
+Typed frequencies are exact to 0.001 Hz.
 
 Everything is also in the menus, and the bands have a context menu.
 

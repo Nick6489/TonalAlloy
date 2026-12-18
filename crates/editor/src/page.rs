@@ -2,7 +2,10 @@
 //! One tab: the bands of an instance, the settings of the selected one, and the output.
 
 use crate::app::id_of_command;
-use crate::model::{self, BYPASSED, Band, Instance, ON, real_slope, set_band, uses};
+use crate::model::{
+    self, BYPASSED, Band, FREQUENCY_STEPS, GAIN_STEPS, Instance, ON, Q_STEPS, SCALE_STEPS, Steps,
+    real_slope, set_band, uses,
+};
 use crate::speech::say;
 use exact_slider::{ExactSlider, Mapping};
 use quiet_list::{QuietList, Select, Step};
@@ -153,9 +156,7 @@ struct Look {
     name: &'static str,
     resolution: f64,
     precision: u32,
-    /// Of the arrow keys, and of Page Up and Page Down. The same at every value, so that a step
-    /// up and a step down always cancel out.
-    steps: (f64, f64),
+    steps: Steps,
     detent: Option<f64>,
 }
 
@@ -174,8 +175,8 @@ fn slider(form: &Form<Panel>, parent: &Panel, index: usize, look: &Look) -> Exac
         .with_detent(look.detent)
         .with_resolution(look.resolution)
         .with_precision(look.precision as _)
-        .with_step(look.steps.0)
-        .with_page_step(look.steps.1)
+        .with_step(look.steps.arrow)
+        .with_page_step(look.steps.page)
         .with_unit(p.field.unit)
         .with_mapping(mapping)
         .with_value_label(true)
@@ -184,7 +185,51 @@ fn slider(form: &Form<Panel>, parent: &Panel, index: usize, look: &Look) -> Exac
     let sides = SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;
     form.sizer().add(&slider, 0, sides, 8);
     slider.on_validation_error(|problem| say(&problem));
+    // ExactSlider leaves keys with modifiers alone. They are caught where it catches its own: at
+    // the window inside it that has the focus and bears its name. While a number is typed, the
+    // focus is elsewhere, and Shift selects text.
+    let host = slider
+        .find_window_by_name(look.name)
+        .and_then(|w| w.as_widget::<Host>())
+        .expect("a slider contains a window of its name");
+    let (moved, steps) = (slider.clone(), look.steps);
+    let on_key = move |event: WindowEventData| {
+        let step = if let WindowEventData::Keyboard(key) = &event {
+            step_of(key, &steps)
+        } else {
+            None
+        };
+        event.skip(step.is_none());
+        if let Some(step) = step {
+            // in range, so it cannot fail
+            let _ = moved.set_value_notify((moved.value() + step).clamp(min, max), true);
+        }
+    };
+    host.on_char_hook(on_key.clone());
+    host.on_key_down(on_key);
     slider
+}
+
+/// The window inside an ExactSlider that has the focus.
+#[cfg(windows)]
+type Host = Panel;
+#[cfg(not(windows))]
+type Host = Slider;
+
+/// How far a key with modifiers moves a slider, if it does.
+fn step_of(key: &wxdragon::event::window_events::KeyboardEvent, steps: &Steps) -> Option<f64> {
+    let (is_page, sign) = match key.get_key_code()? {
+        WXK_UP | WXK_RIGHT | WXK_NUMPAD_UP | WXK_NUMPAD_RIGHT => (false, 1.0),
+        WXK_DOWN | WXK_LEFT | WXK_NUMPAD_DOWN | WXK_NUMPAD_LEFT => (false, -1.0),
+        WXK_PAGEUP | WXK_NUMPAD_PAGEUP => (true, 1.0),
+        WXK_PAGEDOWN | WXK_NUMPAD_PAGEDOWN => (true, -1.0),
+        _ => return None,
+    };
+    if key.alt_down() {
+        return None;
+    }
+    let step = steps.with_modifiers(is_page, key.shift_down(), key.control_down())?;
+    Some(sign * step)
 }
 
 impl Page {
@@ -215,23 +260,23 @@ impl Page {
         let kind = choice(&form, "&Type", TYPE);
         let frequency = Look {
             name: "Frequency",
-            resolution: 0.1,
-            precision: 1,
-            steps: (10.0, 100.0),
+            resolution: 0.001,
+            precision: 3,
+            steps: FREQUENCY_STEPS,
             detent: None,
         };
         let gain = Look {
             name: "Gain",
             resolution: 0.01,
             precision: 2,
-            steps: (0.5, 3.0),
+            steps: GAIN_STEPS,
             detent: Some(0.0),
         };
         let q = Look {
             name: "Q",
             resolution: 0.001,
             precision: 3,
-            steps: (0.1, 1.0),
+            steps: Q_STEPS,
             detent: None,
         };
         let sliders = [(FREQUENCY, frequency), (GAIN, gain), (Q, q)]
@@ -246,14 +291,14 @@ impl Page {
             name: "Output gain",
             resolution: 0.01,
             precision: 2,
-            steps: (0.5, 3.0),
+            steps: GAIN_STEPS,
             detent: Some(0.0),
         };
         let scale = Look {
             name: "Gain scale",
-            resolution: 0.1,
-            precision: 1,
-            steps: (1.0, 10.0),
+            resolution: 0.01,
+            precision: 2,
+            steps: SCALE_STEPS,
             detent: Some(100.0),
         };
         let output = [(OUTPUT_GAIN, output_gain), (GAIN_SCALE, scale)]

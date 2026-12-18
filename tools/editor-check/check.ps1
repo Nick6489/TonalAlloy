@@ -117,6 +117,9 @@ public static class Check {
         return rows;
     }
 
+    [DllImport("user32")] static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+    static long Selection(IntPtr edit) { return SendMessage(edit, 0xB0, IntPtr.Zero, IntPtr.Zero).ToInt64(); }
+
     static string Stop(IntPtr w) {
         var c = AutomationElement.FromHandle(w).Current;
         return c.ControlType.ProgrammaticName.Replace("ControlType.", "") + " \"" + c.Name + "\"";
@@ -131,7 +134,7 @@ public static class Check {
         do {
             stops.Add(Stop(now));
             var before = now;
-            PostMessage(before, 0x100, (IntPtr)9, (IntPtr)1);
+            Key(before, 9, false);
             Until("Tab moves on from " + Stop(before), () => {
                 var w = Focus(window); if (w == before || w == IntPtr.Zero) return null; now = w; return ""; });
         } while (now != first && stops.Count < 40);
@@ -139,8 +142,40 @@ public static class Check {
     }
 
     static void Key(IntPtr window, int key, bool up) {
+        Hold(false, false);
+        Post(window, key, up);
+    }
+
+    // what the editor takes for the held keys, whatever is held on the real keyboard. It works
+    // while Share connects the two threads, and is lost when they part.
+    static void Hold(bool shift, bool ctrl) {
+        var keys = new byte[256];
+        if (shift) keys[0x10] = keys[0xA0] = 0x80;
+        if (ctrl) keys[0x11] = keys[0xA2] = 0x80;
+        SetKeyboardState(keys);
+    }
+
+    static void Share(IntPtr window) {
+        int pid;
+        if (!AttachThreadInput(GetCurrentThreadId(), GetWindowThreadProcessId(window, out pid), true))
+            throw new Exception("no shared keyboard state");
+    }
+
+    static void Post(IntPtr window, int key, bool up) {
         PostMessage(window, 0x100, (IntPtr)key, (IntPtr)1);
         if (up) PostMessage(window, 0x101, (IntPtr)key, unchecked((IntPtr)(int)0xC0000001));
+    }
+
+    [DllImport("user32")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("user32")] static extern bool SetKeyboardState(byte[] keys);
+    [DllImport("kernel32")] static extern uint GetCurrentThreadId();
+
+    // presses a key while Shift and Ctrl are held, as far as the editor can tell
+    static void KeyWith(IntPtr window, int key, bool shift, bool ctrl, string what, Func<bool> done) {
+        Hold(shift, ctrl);
+        Post(Focus(window), key, true);
+        Until(what, () => done() ? "" : null);
+        Hold(false, false);
     }
 
     // goes to a button with the Tab key, from the list, and presses it with Space
@@ -175,6 +210,7 @@ public static class Check {
             var handle = IntPtr.Zero;
             Until("window", () => (handle = Window(editor.Id, "Tonal Alloy")) != IntPtr.Zero ? "" : null);
             var root = AutomationElement.FromHandle(handle);
+            Share(handle);
             Until("waiting text", () => Find(root, ControlType.Edit, "Status") ?? Find(root, ControlType.Document, "Status"));
             Expect("without plugins it says what to do", true, log, ref failures);
 
@@ -200,11 +236,11 @@ public static class Check {
             Expect("a new band: " + Rows(root)[2], Rows(root)[2] == "3: Bell, 1 kHz, 0 dB, Q 0.71", log, ref failures);
             Until("the plugin hears of it", () => said("Drums: Band 3 State = On") ? "" : null);
             var slider = Find(root, ControlType.Slider, "Frequency");
-            Expect("the new band is the one being edited", Value(slider).Contains("1000.0 Hz"), log, ref failures);
+            Expect("the new band is the one being edited", Value(slider).Contains("1000.000 Hz"), log, ref failures);
             // Enter goes from the list to the settings. It matters below, too: the list never sends
             // the row that has the focus again, so that it is not read twice.
             log("        focus before Enter: " + Class(Focus(handle)));
-            PostMessage(Focus(handle), 0x100, (IntPtr)13, (IntPtr)1);
+            Key(Focus(handle), 13, false);
             Until("Enter leaves the list", () => Class(Focus(handle)) == "ComboBox" ? "" : null);
             Expect("Enter goes to the settings of the band", true, log, ref failures);
             ((ValuePattern)slider.GetCurrentPattern(ValuePattern.Pattern)).SetValue("123.4");
@@ -228,6 +264,28 @@ public static class Check {
                         && range.Current.SmallChange == step.small && range.Current.LargeChange == step.large, log, ref failures);
                 }
             }
+            PostMessage(handle, 0x111, (IntPtr)6112, IntPtr.Zero); // Band List
+            Until("the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            for (int i = 0; i < 6 && Stop(Focus(handle)) != "Slider \"Frequency\""; i++) {
+                var before = Focus(handle); Key(before, 9, false);
+                Until("Tab", () => { var w = Focus(handle); return w != before && w != IntPtr.Zero ? "" : null; });
+            }
+            var hz = Find(root, ControlType.Slider, "Frequency");
+            ((ValuePattern)hz.GetCurrentPattern(ValuePattern.Pattern)).SetValue("1000");
+            const int up = 0x26, down = 0x28, pageUp = 0x21, pageDown = 0x22;
+            foreach (var k in new[] {
+                    new { key = up, shift = true, ctrl = true, to = "1000.100 Hz" }, new { key = up, shift = true, ctrl = false, to = "1001.100 Hz" },
+                    new { key = up, shift = false, ctrl = false, to = "1011.100 Hz" }, new { key = pageUp, shift = false, ctrl = false, to = "1111.100 Hz" },
+                    new { key = pageUp, shift = true, ctrl = false, to = "2111.100 Hz" }, new { key = pageDown, shift = true, ctrl = false, to = "1111.100 Hz" },
+                    new { key = pageDown, shift = false, ctrl = false, to = "1011.100 Hz" }, new { key = down, shift = false, ctrl = false, to = "1001.100 Hz" },
+                    new { key = down, shift = true, ctrl = false, to = "1000.100 Hz" }, new { key = down, shift = true, ctrl = true, to = "1000.000 Hz" } })
+                KeyWith(handle, k.key, k.shift, k.ctrl, "a key to " + k.to + ", not" + Value(hz), () => Value(hz) == " = \"" + k.to + "\"");
+            Expect("five sizes of steps, up and back down to 1000 Hz", true, log, ref failures);
+            KeyWith(handle, 13, false, false, "Enter opens the number", () => Class(Focus(handle)) == "Edit");
+            var all = Selection(Focus(handle));
+            KeyWith(handle, up, true, false, "Shift selects in the number", () => Selection(Focus(handle)) != all);
+            KeyWith(handle, 27, false, false, "Escape closes the number", () => Class(Focus(handle)) != "Edit");
+            Expect("while a number is typed, Shift does not move the slider", Value(hz) == " = \"1000.000 Hz\"", log, ref failures);
             var stops = TabStops(handle);
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
             Press(handle, "Add band");

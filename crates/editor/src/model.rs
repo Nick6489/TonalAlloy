@@ -230,12 +230,54 @@ pub fn split(band: Band, mid_side: bool) -> Option<[Band; 2]> {
     }))
 }
 
+/// How far the keys move a slider. The same at every value, so that a step up and a step down
+/// always cancel out.
+#[derive(Clone, Copy)]
+pub struct Steps {
+    /// Ctrl+Shift with an arrow key.
+    pub finest: f64,
+    /// Shift with an arrow key.
+    pub fine: f64,
+    pub arrow: f64,
+    pub page: f64,
+    /// Shift with Page Up or Page Down.
+    pub far: f64,
+}
+
+pub const FREQUENCY_STEPS: Steps = steps([0.1, 1.0, 10.0, 100.0, 1000.0]);
+pub const GAIN_STEPS: Steps = steps([0.01, 0.1, 0.5, 3.0, 10.0]);
+pub const Q_STEPS: Steps = steps([0.001, 0.01, 0.1, 1.0, 5.0]);
+pub const SCALE_STEPS: Steps = steps([0.01, 0.1, 1.0, 10.0, 50.0]);
+
+const fn steps([finest, fine, arrow, page, far]: [f64; 5]) -> Steps {
+    Steps {
+        finest,
+        fine,
+        arrow,
+        page,
+        far,
+    }
+}
+
+impl Steps {
+    /// The step of an arrow or page key with modifiers. Without Shift there is none: plain keys
+    /// are the slider's own, and Ctrl with an arrow key goes to another band.
+    pub fn with_modifiers(&self, is_page: bool, shift: bool, ctrl: bool) -> Option<f64> {
+        match (is_page, shift, ctrl) {
+            (false, true, false) => Some(self.fine),
+            (false, true, true) => Some(self.finest),
+            (true, true, false) => Some(self.far),
+            _ => None,
+        }
+    }
+}
+
 /// A frequency as one says it: `80 Hz`, `1.25 kHz`.
 pub fn frequency(hz: f64) -> String {
     if hz >= 1000.0 {
-        format!("{} kHz", short(hz / 1000.0, 3))
+        format!("{} kHz", short(hz / 1000.0, 6))
     } else {
-        format!("{} Hz", short(hz, 1))
+        format!("{} Hz", short(hz, 3))
     }
 }
 
@@ -359,6 +401,34 @@ mod tests {
                 name: name.into(),
             };
             assert_eq!(i.title(), title);
+        }
+    }
+
+    #[test]
+    fn modifiers_choose_the_step() {
+        for s in [FREQUENCY_STEPS, GAIN_STEPS, Q_STEPS, SCALE_STEPS] {
+            assert!(s.finest < s.fine && s.fine < s.arrow && s.arrow < s.page && s.page < s.far);
+            assert_eq!(s.with_modifiers(false, true, false), Some(s.fine));
+            assert_eq!(s.with_modifiers(false, true, true), Some(s.finest));
+            assert_eq!(s.with_modifiers(true, true, false), Some(s.far));
+            // Ctrl+Up is the band before, Ctrl+Page Up the tab before
+            for (is_page, ctrl) in [(false, true), (true, true), (false, false), (true, false)] {
+                assert_eq!(s.with_modifiers(is_page, false, ctrl), None);
+            }
+        }
+    }
+
+    #[test]
+    fn frequencies_are_exact_and_short() {
+        for (hz, text) in [
+            (80.0, "80 Hz"),
+            (82.407, "82.407 Hz"),
+            (999.9, "999.9 Hz"),
+            (1000.0, "1 kHz"),
+            (2500.1, "2.5001 kHz"),
+            (12_345.678, "12.345678 kHz"),
+        ] {
+            assert_eq!(frequency(hz), text);
         }
     }
 
