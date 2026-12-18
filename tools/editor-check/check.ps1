@@ -201,8 +201,14 @@ public static class Check {
             new OrCondition(new PropertyCondition(AutomationElement.AutomationIdProperty, "1148"),
                             new PropertyCondition(AutomationElement.AutomationIdProperty, "1001")))));
         var value = (ValuePattern)name.GetCurrentPattern(ValuePattern.Pattern);
+        // a slow machine fills in the name after the dialog appears, over what is typed too early
+        if (name.Current.AutomationId == "1001") Until("a proposed name", () => value.Current.Value != "" ? "" : null);
+        Thread.Sleep(500);
         var proposed = value.Current.Value;
-        value.SetValue(path);
+        for (int steady = 0; steady < 10; steady++) {
+            if (value.Current.Value != path) { value.SetValue(path); steady = 0; }
+            Thread.Sleep(30);
+        }
         PostMessage(dialog, 0x111, (IntPtr)1, IntPtr.Zero); // OK
         Until("the dialog closes", () => Window(process, title) != dialog ? "" : null);
         return proposed;
@@ -401,6 +407,13 @@ public static class Check {
             failures++; log("FAILED  " + e.Message);
             if (editor != null && !editor.HasExited) log("        focus: " + Class(Focus(Window(editor.Id, "Tonal Alloy"))));
             lock (edits) foreach (var x in edits) log("        plugin: " + x);
+            if (editor != null) EnumDesktopWindows(desktop, (w, l) => {
+                int pid; GetWindowThreadProcessId(w, out pid);
+                var text = new StringBuilder(200); GetWindowText(w, text, 200);
+                if (pid == editor.Id && IsWindowVisible(w) && text.ToString() != "Tonal Alloy")
+                    try { Dump(AutomationElement.FromHandle(w), 4, log); } catch (Exception x) { log("        " + x.Message); }
+                return true;
+            }, IntPtr.Zero);
             if (editor != null && editor.HasExited) log("        the editor has ended with code " + editor.ExitCode);
             else try { Dump(AutomationElement.FromHandle(Window(editor.Id, "Tonal Alloy")), 4, log); } catch (Exception x) { log("        " + x.Message); }
         } finally {
