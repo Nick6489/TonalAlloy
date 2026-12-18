@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Real-time filter processing for Tonal Alloy.
+//!
+//! [`ParametricFilter`] runs one filter and smooths its values. [`Band`] adds what a user can
+//! do to it: change its type or slope, bypass it, switch it off, all without a click.
+//!
+//! Everything here is safe to call from an audio thread: no allocation, no locks, no I/O and
+//! work bounded by the block length. Nothing depends on a plugin framework. Samples are `f64`
+//! and are never clipped.
+
+mod band;
+mod filter;
+mod smooth;
+
+pub use band::{Band, BandState};
+pub use filter::{MAX_CHANNELS, ParametricFilter};
+pub use smooth::{Path, Smoothing};
