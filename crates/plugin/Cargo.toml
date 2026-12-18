@@ -1,0 +1,38 @@
+[package]
+name = "tonal-alloy-plugin"
+description = "CLAP and VST3 shell of Tonal Alloy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tonal-alloy-design.workspace = true
+tonal-alloy-dsp = { path = "../dsp" }
+clack-plugin = "0.2.0"
+clack-extensions = { version = "0.2.0", features = ["audio-ports", "clack-plugin", "gui", "params", "state"] }
+vst3 = "0.3.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The plugin interfaces are C interfaces, so unlike the rest of the workspace this crate needs
+# unsafe code.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"

@@ -207,6 +207,12 @@ Since 1.0.2 Truce adds a restriction on offering it as a commercial framework. I
 
 Our needs are narrow: one effect, a fixed parameter list, one native button. Phase 2 starts with a trial: a gain plugin with that button, checked with `clap-validator`, `pluginval`, Steinberg's validator and REAPER. If it does not pass, we revisit this choice before building on it.
 
+**Trial, 18 December 2026.** `crates/plugin` is that plugin: one library, both formats, 64-bit audio from host to host.
+
+- `pluginval` 1.0.4 at strictness 10, editor tests included: passed.
+- `clap-validator` 0.4.1: 34 passed, none failed, 10 skipped because they concern features the plugin does not have. It found one real mistake on the way, a missing notice to the host after loading a state.
+- Still open: Steinberg's own validator, REAPER with NVDA, and the button on macOS.
+
 ## Plugin and helper
 
 - **One helper for all instances.** Namplivi works this way and it suits keyboard users: one window, one place to switch between tracks. A crash affects every open editor but no audio, because each plugin holds its own state.
@@ -224,7 +230,7 @@ Our needs are narrow: one effect, a fixed parameter list, one native button. Pha
 | `crates/dsp` | Filters, bands; later routing, dynamics, correction | Phase 1, done |
 | `crates/params` | Parameter list, stable identifiers, formatting, versioned state | Phase 2 |
 | `crates/protocol` | Messages between plugin and helper | Phase 2 |
-| `crates/plugin` | CLAP and VST3 shell, launch button | Phase 2 |
+| `crates/plugin` | CLAP and VST3 shell, launch button | Trial |
 | `crates/helper` | wxDragon application | Phase 2 |
 | `crates/analysis` | Spectrum, loudness, curve fitting | Phase 5 |
 | `tools/reference-harness` | Runs the upstream code | Phase 1, done |

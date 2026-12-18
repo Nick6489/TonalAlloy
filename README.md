@@ -4,7 +4,7 @@
 
 Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, mastering, restoration and broadcasting, with a native, fully accessible interface. It is written in Rust and based on the filter design of [ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer).
 
-**There is no plugin to install yet.** The filter engine exists and is verified against the reference. The plugin and its interface come next.
+**There is no equalizer to install yet.** The filter engine exists and is verified against the reference. `crates/plugin` is a trial that only changes the gain, made to test the VST3 and CLAP shell. The equalizer plugin and its interface come next.
 
 ## What works today
 
