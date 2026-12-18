@@ -253,19 +253,6 @@ pub fn short(x: f64, decimals: usize) -> String {
     }
 }
 
-/// The steps of the arrow keys and of Page Up and Page Down at a frequency: a tenth and a
-/// whole of its leading digit's place, so that round numbers stay round.
-pub fn frequency_steps(hz: f64) -> (f64, f64) {
-    let decade = 10f64.powf((hz * (1.0 + 1e-9)).log10().floor());
-    ((decade / 10.0).max(1.0), decade)
-}
-
-/// The same for Q, which has the same steps at every size.
-pub fn q_steps(q: f64) -> (f64, f64) {
-    let decade = 10f64.powf((q * (1.0 + 1e-9)).log10().floor());
-    ((decade / 10.0).max(0.001), decade)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,15 +369,5 @@ mod tests {
         assert!(i.receive(&[(64, ON)]));
         assert!(!i.receive(&[(64, ON)]));
         assert_eq!(i.bands(), [0]);
-    }
-
-    #[test]
-    fn steps_suit_the_number() {
-        assert_eq!(frequency_steps(1000.0), (100.0, 1000.0));
-        assert_eq!(frequency_steps(440.0), (10.0, 100.0));
-        assert_eq!(frequency_steps(45.0), (1.0, 10.0));
-        assert_eq!(frequency_steps(20_000.0), (1000.0, 10_000.0));
-        let (arrow, page) = q_steps(0.7);
-        assert!((arrow - 0.01).abs() < 1e-12 && (page - 0.1).abs() < 1e-12);
     }
 }

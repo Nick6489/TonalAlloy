@@ -218,6 +218,16 @@ public static class Check {
             Expect("undo takes back bypass, frequency and the band", true, log, ref failures);
 
             PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Next Band
+            foreach (var step in new[] { new { name = "Frequency", small = 10.0, large = 100.0, at = new[] { "45", "990", "1000", "12000" } },
+                                         new { name = "Q", small = 0.1, large = 1.0, at = new[] { "0.05", "0.95", "1", "12" } } }) {
+                var s = Find(root, ControlType.Slider, step.name);
+                var range = (RangeValuePattern)s.GetCurrentPattern(RangeValuePattern.Pattern);
+                foreach (var at in step.at) {
+                    ((ValuePattern)s.GetCurrentPattern(ValuePattern.Pattern)).SetValue(at);
+                    Expect("steps of " + step.name + " at " + at, range.Current.Value == double.Parse(at, System.Globalization.CultureInfo.InvariantCulture)
+                        && range.Current.SmallChange == step.small && range.Current.LargeChange == step.large, log, ref failures);
+                }
+            }
             var stops = TabStops(handle);
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
             Press(handle, "Add band");

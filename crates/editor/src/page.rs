@@ -2,9 +2,7 @@
 //! One tab: the bands of an instance, the settings of the selected one, and the output.
 
 use crate::app::id_of_command;
-use crate::model::{
-    self, BYPASSED, Band, Instance, ON, frequency_steps, q_steps, real_slope, set_band, uses,
-};
+use crate::model::{self, BYPASSED, Band, Instance, ON, real_slope, set_band, uses};
 use crate::speech::say;
 use exact_slider::{ExactSlider, Mapping};
 use quiet_list::{QuietList, Select, Step};
@@ -155,6 +153,8 @@ struct Look {
     name: &'static str,
     resolution: f64,
     precision: u32,
+    /// Of the arrow keys, and of Page Up and Page Down. The same at every value, so that a step
+    /// up and a step down always cancel out.
     steps: (f64, f64),
     detent: Option<f64>,
 }
@@ -217,7 +217,7 @@ impl Page {
             name: "Frequency",
             resolution: 0.1,
             precision: 1,
-            steps: frequency_steps(1000.0),
+            steps: (10.0, 100.0),
             detent: None,
         };
         let gain = Look {
@@ -231,7 +231,7 @@ impl Page {
             name: "Q",
             resolution: 0.001,
             precision: 3,
-            steps: q_steps(0.7),
+            steps: (0.1, 1.0),
             detent: None,
         };
         let sliders = [(FREQUENCY, frequency), (GAIN, gain), (Q, q)]
@@ -359,7 +359,6 @@ impl Page {
                 on(&|p| {
                     if let Some(band) = p.selected() {
                         p.slide(of_band(band, field), value);
-                        p.set_steps(field, value);
                     }
                 });
             });
@@ -565,7 +564,6 @@ impl Page {
         }
         for (field, slider) in &self.sliders {
             show_slider(slider, values[*field], moves);
-            self.set_steps(*field, values[*field]);
             let is_used = match *field {
                 FREQUENCY => uses.frequency,
                 GAIN => uses.gain,
@@ -576,20 +574,6 @@ impl Page {
         show_check(&self.bypass, values[STATE] == BYPASSED);
         enable(&self.bypass, band.is_some());
         enable(&self.delete, band.is_some());
-    }
-
-    /// Fits the steps of the keys to the size of the number.
-    fn set_steps(&self, field: usize, value: f64) {
-        let (arrow, page) = match field {
-            FREQUENCY => frequency_steps(value),
-            Q => q_steps(value),
-            _ => return,
-        };
-        for (_, slider) in self.sliders.iter().filter(|(f, _)| *f == field) {
-            // both are valid for every value in range
-            let _ = slider.set_step(arrow);
-            let _ = slider.set_page_step(page);
-        }
     }
 
     fn context_menu(&self) {
