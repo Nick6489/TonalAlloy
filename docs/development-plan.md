@@ -125,6 +125,23 @@ The trade is time. A gain change now takes 10 ms and a Q change 20 ms, instead o
 - A shelf's Q acting at half strength.
 - The latency of the corrected modes. It follows from the mathematics.
 
+## Accessibility of the reference
+
+**As released, it is not usable as a model.** A screen reader user who tried the installed plugin on 18 December 2026 found unlabeled or poorly labeled buttons and no usable list of bands. Versions 1.4.0 to 1.4.2 contain no accessibility code of their own.
+
+The pinned commit contains a first attempt, added on 29 November 2026 and not yet released. We have read it, not tried it with a screen reader:
+
+- It places invisible controls over the drawn interface, all stacked in the same area, and hides the drawn controls from screen readers.
+- Its controls have names, and values have units.
+- There is still no list of bands. Each band is a group that holds all of its controls, so comparing or finding bands means moving through the groups.
+
+Tonal Alloy takes nothing from this interface. What it must do better, and how we will check it:
+
+1. One list shows every band, with type, frequency, gain, Q or slope, channel and state in a single line.
+2. Moving through the list changes what the editor edits. No band's controls stand between the user and the next band.
+3. Every control is a real, visible one with a name, and the same one for everybody.
+4. Adding, finding, changing and deleting a band is tested with NVDA and VoiceOver before the interface counts as done.
+
 ## Retain, port or redesign
 
 | Component | Decision | Phase |
@@ -249,7 +266,7 @@ At rest the two are comparable, and each wins some cases. The last row is not fa
 | AGPL version | Upstream grants version 3 only | We use `AGPL-3.0-only` |
 | Upstream moves | Pinned behaviour becomes outdated | The harness makes a new comparison one command |
 | QuietList draws itself on Windows | The brief excludes owner-drawn controls without accessibility | It is exposed through AccessKit; test with NVDA early, native list as fallback |
-| Upstream gains accessibility | The pinned commit already contains an accessibility layer of about 2,200 lines | Our case rests on native controls, keyboard workflow and click-free operation |
+| Upstream's unreleased accessibility work | May narrow one difference between the products | See "Accessibility of the reference" |
 | Young dependencies | Breaking changes | Exact versions in the lock file |
 
 ## Sources
