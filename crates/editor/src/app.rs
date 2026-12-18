@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The window: the tabs and the menus.
+
+use crate::model::{Band, Instance};
+use crate::net::Event;
+use crate::page::{Command, Page};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use wx_utils::{AboutBoxBuilder, show_error, window_geometry};
+use wxdragon::prelude::*;
+use wxdragon::timer::Timer;
+
+struct App {
+    frame: Frame,
+    tabs: Notebook,
+    /// Shown while there is no tab.
+    waiting: TextCtrl,
+    /// In the order of the tabs.
+    pages: RefCell<Vec<Tab>>,
+    /// The instance to show as soon as it joins.
+    wanted: Cell<Option<u64>>,
+    clipboard: Rc<Cell<Option<Band>>>,
+    warned_of_version: Cell<bool>,
+    _timer: Timer<Frame>,
+}
+
+struct Tab {
+    connection: u64,
+    title: String,
+    page: Rc<Page>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+fn with(f: impl FnOnce(&App)) {
+    // cloned, so that nothing is borrowed while a message box runs a loop of its own
+    if let Some(app) = APP.with(|a| a.borrow().clone()) {
+        f(&app);
+    }
+}
+
+const ID_ABOUT: i32 = 6000;
+const ID_CLOSE: i32 = 6001;
+const ID_COMMANDS: i32 = 6100;
+
+/// The menu item of a command, by its place in [`Command::ALL`].
+pub fn id_of_command(place: usize) -> i32 {
+    ID_COMMANDS + place as i32
+}
+
+/// Creates the window.
+pub fn start() {
+    let frame = Frame::builder().with_title("Tonal Alloy").build();
+    window_geometry::apply_defaults(&frame, Size::new(760, 640), Size::new(560, 480));
+    let panel = Panel::builder(&frame).build();
+    let tabs = Notebook::builder(&panel).build();
+    tabs.set_accessibility_label("Tracks");
+    let waiting = TextCtrl::builder(&panel)
+        .with_value(
+            "No Tonal Alloy plugin is running.\n\nAdd Tonal Alloy to a track in your audio \
+             software. Every instance gets a tab here by itself.",
+        )
+        .with_style(TextCtrlStyle::MultiLine | TextCtrlStyle::ReadOnly)
+        .build();
+    waiting.set_accessibility_label("Status");
+    let sizer = BoxSizer::builder(Orientation::Vertical).build();
+    sizer.add(&tabs, 1, SizerFlag::Expand | SizerFlag::All, 6);
+    sizer.add(&waiting, 1, SizerFlag::Expand | SizerFlag::All, 6);
+    panel.set_sizer(sizer, true);
+    tabs.show(false);
+
+    frame.set_menu_bar(menus());
+    frame.on_menu(|event| {
+        let id = event.get_id();
+        with(|app| app.menu(id));
+    });
+    let timer = Timer::new(&frame);
+    timer.on_tick(|_| {
+        with(|app| {
+            let pages: Vec<_> = app.pages.borrow().iter().map(|t| t.page.clone()).collect();
+            pages.iter().for_each(|p| p.tick());
+        });
+    });
+    timer.start(50, false);
+    frame.centre();
+    APP.set(Some(Rc::new(App {
+        frame,
+        tabs,
+        waiting,
+        pages: RefCell::default(),
+        wanted: Cell::default(),
+        clipboard: Rc::default(),
+        warned_of_version: Cell::default(),
+        _timer: timer,
+    })));
+}
+
+fn menus() -> MenuBar {
+    let mut band = Menu::builder();
+    let mut edit = Menu::builder();
+    let mut go = Menu::builder();
+    for (i, (command, label, help)) in Command::ALL.iter().enumerate() {
+        let id = id_of_command(i);
+        match command {
+            Command::Undo | Command::Redo | Command::Copy | Command::Paste => {
+                edit = edit.append_item(id, label, help);
+            }
+            Command::GoToList | Command::Previous | Command::Next => {
+                go = go.append_item(id, label, help);
+            }
+            _ => band = band.append_item(id, label, help),
+        }
+    }
+    let file = Menu::builder()
+        .append_item(
+            ID_CLOSE,
+            "&Close\tAlt+F4",
+            "Close the editor; the plugins keep running",
+        )
+        .build();
+    let help = Menu::builder()
+        .append_item(ID_ABOUT, "&About Tonal Alloy", "Version and license")
+        .build();
+    MenuBar::builder()
+        .append(file, "&File")
+        .append(edit.build(), "&Edit")
+        .append(band.build(), "&Band")
+        .append(go.build(), "&Go")
+        .append(help, "&Help")
+        .build()
+}
+
+/// Comes to the front, with an instance if one is given.
+pub fn show(instance: Option<u64>) {
+    with(|app| {
+        app.frame.show(true);
+        app.frame.iconize(false);
+        app.frame.raise();
+        if instance.is_some() {
+            app.wanted.set(instance);
+        }
+        app.show_wanted();
+    });
+}
+
+/// Something came from a plugin.
+pub fn happened(connection: u64, event: Event) {
+    with(|app| app.happened(connection, event));
+}
+
+/// The connection point is taken.
+pub fn cannot_listen() {
+    with(|app| {
+        show_error(
+            &app.frame,
+            "The editor cannot receive connections from plugins. Another copy may still be \
+             running: close it and try again.",
+            "Tonal Alloy",
+        );
+    });
+}
+
+impl App {
+    fn current(&self) -> Option<Rc<Page>> {
+        let index = usize::try_from(self.tabs.selection()).ok()?;
+        Some(self.pages.borrow().get(index)?.page.clone())
+    }
+
+    fn page_of(&self, connection: u64) -> Option<Rc<Page>> {
+        let pages = self.pages.borrow();
+        let tab = pages.iter().find(|t| t.connection == connection)?;
+        Some(tab.page.clone())
+    }
+
+    fn menu(&self, id: i32) {
+        match id {
+            ID_CLOSE => self.frame.close(false),
+            ID_ABOUT => AboutBoxBuilder::new(&self.frame)
+                .name("Tonal Alloy")
+                .version(env!("CARGO_PKG_VERSION"))
+                .description(
+                    "Precision Dynamic Equalization.\n\nFilter design based on ZL Equalizer 2 \
+                     by zsliu98. Not affiliated with ZL Audio.",
+                )
+                .copyright("Copyright (C) 2026 Tonal Alloy contributors. License: AGPL-3.0-only.")
+                .website("https://github.com/Nick6489/TonalAlloy")
+                .show(),
+            _ => {
+                let command = usize::try_from(id - ID_COMMANDS)
+                    .ok()
+                    .and_then(|i| Command::ALL.get(i));
+                if let (Some((command, ..)), Some(page)) = (command, self.current()) {
+                    page.run(*command);
+                }
+            }
+        }
+    }
+
+    fn happened(&self, connection: u64, event: Event) {
+        match event {
+            Event::Joined {
+                instance,
+                track,
+                values,
+                edits,
+            } => {
+                // a plugin that lost the connection and came back keeps its tab
+                let known = self.pages.borrow_mut().iter_mut().find_map(|t| {
+                    (t.page.id() == instance).then(|| {
+                        t.connection = connection;
+                        t.page.clone()
+                    })
+                });
+                if let Some(page) = known {
+                    page.reconnect(edits);
+                    page.receive(&values);
+                    page.set_track(track);
+                } else {
+                    let mut model = Instance::new(instance);
+                    model.receive(&values);
+                    model.track = track;
+                    let page = Page::new(&self.tabs, model, edits, self.clipboard.clone());
+                    let title = page.title();
+                    self.tabs.add_page(page.panel(), &title, false, None);
+                    self.pages.borrow_mut().push(Tab {
+                        connection,
+                        title,
+                        page,
+                    });
+                }
+                self.arrange();
+                self.show_wanted();
+            }
+            Event::Track(track) => {
+                if let Some(page) = self.page_of(connection) {
+                    page.set_track(track);
+                    self.arrange();
+                }
+            }
+            Event::Values(values) => {
+                if let Some(page) = self.page_of(connection) {
+                    page.receive(&values);
+                }
+            }
+            Event::OtherVersion => {
+                if !self.warned_of_version.replace(true) {
+                    show_error(
+                        &self.frame,
+                        "A Tonal Alloy plugin has another version than this editor and cannot \
+                         be shown. Install the plugin and the editor together.",
+                        "Tonal Alloy",
+                    );
+                }
+            }
+            Event::Left => {
+                let index = {
+                    let pages = self.pages.borrow();
+                    pages.iter().position(|t| t.connection == connection)
+                };
+                if let Some(index) = index {
+                    let tab = self.pages.borrow_mut().remove(index);
+                    self.tabs.remove_page(index);
+                    tab.page.panel().destroy();
+                    self.arrange();
+                }
+            }
+        }
+    }
+
+    /// Puts the tabs in the order of the tracks and names them.
+    fn arrange(&self) {
+        let shown = self.current().map(|p| p.id());
+        // tracks without a number come last; the rest stays in order of arrival
+        let key = |t: &Tab| match t.page.track_number() {
+            0 => u32::MAX,
+            n => n,
+        };
+        let is_sorted = self.pages.borrow().is_sorted_by_key(key);
+        if !is_sorted {
+            self.pages.borrow_mut().sort_by_key(key);
+            let pages: Vec<_> = self.pages.borrow().iter().map(|t| t.page.clone()).collect();
+            for i in (0..pages.len()).rev() {
+                self.tabs.remove_page(i);
+            }
+            for page in &pages {
+                let is_shown = Some(page.id()) == shown;
+                self.tabs
+                    .add_page(page.panel(), &page.title(), is_shown, None);
+            }
+        }
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (i, tab) in self.pages.borrow_mut().iter_mut().enumerate() {
+            let mut title = tab.page.title();
+            let count = seen.entry(title.clone()).or_default();
+            *count += 1;
+            if *count > 1 {
+                title = format!("{title} ({count})");
+            }
+            if tab.title != title || !is_sorted {
+                self.tabs.set_page_text(i, &title);
+                tab.title = title;
+            }
+        }
+        let has_tabs = !self.pages.borrow().is_empty();
+        if self.waiting.is_shown() == has_tabs {
+            self.tabs.show(has_tabs);
+            self.waiting.show(!has_tabs);
+            if let Some(panel) = self.tabs.get_parent() {
+                panel.layout();
+            }
+            match self.current() {
+                Some(page) => page.focus(),
+                None => self.waiting.set_focus(),
+            }
+        }
+    }
+
+    fn show_wanted(&self) {
+        let Some(wanted) = self.wanted.get() else {
+            return;
+        };
+        let index = {
+            let pages = self.pages.borrow();
+            pages.iter().position(|t| t.page.id() == wanted)
+        };
+        if let Some(index) = index {
+            self.wanted.set(None);
+            self.tabs.set_selection(index);
+            if let Some(page) = self.current() {
+                page.focus();
+            }
+        }
+    }
+}

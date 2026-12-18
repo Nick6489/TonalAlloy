@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The plugin's whole interface on Windows: one standard button in the host's window.
+//! The plugin's whole interface on Windows: one standard button in the host's window. Also a
+//! way for other threads to have something done on the thread of the user interface.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::marker::PhantomData;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{COLOR_3DFACE, CreateFontIndirectW, DeleteObject, HFONT};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleHandleExW,
+    GetModuleFileNameW, GetModuleHandleExW,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
@@ -36,37 +39,64 @@ pub fn size() -> (i32, i32) {
     (WIDTH * dpi / 96, HEIGHT * dpi / 96)
 }
 
-/// Asks a yes or no question in a standard message box.
-pub fn ask(owner: *mut c_void, question: &str) -> bool {
-    let (text, title) = (wide(question), wide(crate::NAME));
+/// Tells the user about a problem in a standard message box.
+pub fn tell(owner: *mut c_void, problem: &str) {
+    let (text, title) = (wide(problem), wide(crate::NAME));
     // SAFETY: both strings end in zero and outlive the call.
-    unsafe {
-        MessageBoxW(
-            owner,
-            text.as_ptr(),
-            title.as_ptr(),
-            MB_YESNO | MB_ICONINFORMATION,
-        ) == IDYES
+    unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
+/// The file this library was loaded from.
+pub fn library_path() -> PathBuf {
+    let mut path = vec![0u16; 32_768];
+    // SAFETY: the buffer is as long as stated.
+    let len = unsafe { GetModuleFileNameW(this_module(), path.as_mut_ptr(), path.len() as u32) };
+    OsString::from_wide(&path[..len as usize]).into()
+}
+
+/// Runs a function on the thread that created it, whenever its [`Waker`] is used.
+pub struct Messenger<'a>(Container<'a>);
+
+impl<'a> Messenger<'a> {
+    pub fn new(wake_up: impl Fn() + 'a) -> Option<Self> {
+        // SAFETY: the parent is the one for windows that only receive messages.
+        unsafe { Container::new(HWND_MESSAGE, 0, (0, 0), Rc::new(move |_| wake_up())) }.map(Self)
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker(self.0.window as isize)
     }
 }
 
-/// The window with the button. Dropping it removes it.
-pub struct ButtonWindow<'a> {
+/// Wakes a [`Messenger`] from any thread, without waiting. Does nothing once it is gone.
+#[derive(Clone, Copy)]
+pub struct Waker(isize);
+
+impl Waker {
+    pub fn wake(self) {
+        // SAFETY: a stale handle makes the call fail, nothing else.
+        unsafe { PostMessageW(self.0 as HWND, PRESSED, 0, 0) };
+    }
+}
+
+/// A window of our class. Dropping it removes it.
+struct Container<'a> {
     window: HWND,
-    hook: HHOOK,
-    font: HFONT,
     on_press: *mut OnPress<'a>,
     class: Vec<u16>,
     module: HMODULE,
     _lifetime: PhantomData<OnPress<'a>>,
 }
 
-impl<'a> ButtonWindow<'a> {
-    /// Creates the window inside `parent`.
-    ///
+impl<'a> Container<'a> {
     /// # Safety
-    /// `parent` is a window of the calling thread, and lives as long as the result.
-    pub unsafe fn new(parent: *mut c_void, label: &str, on_press: OnPress<'a>) -> Option<Self> {
+    /// `parent` is a window of the calling thread, or stands for none.
+    unsafe fn new(
+        parent: HWND,
+        style: WINDOW_STYLE,
+        (width, height): (i32, i32),
+        on_press: OnPress<'a>,
+    ) -> Option<Self> {
         let module = this_module();
         // Each copy of the library needs a class of its own, since the class points to its code.
         let class = wide(&format!("TonalAlloyShell{module:p}"));
@@ -84,19 +114,17 @@ impl<'a> ButtonWindow<'a> {
             };
             // fails when another instance has registered it already, which is fine
             RegisterClassW(&class_info);
-            let dpi = GetDpiForWindow(parent).max(96);
-            let scaled = |x: i32| x * dpi as i32 / 96;
             let title = wide(crate::NAME);
             let window = CreateWindowExW(
                 // lets the host's Tab key reach the button
                 WS_EX_CONTROLPARENT,
                 class.as_ptr(),
                 title.as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                style,
                 0,
                 0,
-                scaled(WIDTH),
-                scaled(HEIGHT),
+                width,
+                height,
                 parent,
                 null_mut(),
                 module,
@@ -107,20 +135,59 @@ impl<'a> ButtonWindow<'a> {
                 return None;
             }
             SetWindowLongPtrW(window, GWLP_USERDATA, on_press as isize);
-            let font = message_font(dpi);
-            let this = Self {
+            Some(Self {
                 window,
+                on_press,
+                class,
+                module,
+                _lifetime: PhantomData,
+            })
+        }
+    }
+}
+
+impl Drop for Container<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the window goes first, so nothing can read the rest any more. The class
+        // stays registered while other instances have windows of it.
+        unsafe {
+            DestroyWindow(self.window);
+            UnregisterClassW(self.class.as_ptr(), self.module);
+            drop(Box::from_raw(self.on_press));
+        }
+    }
+}
+
+/// The window with the button. Dropping it removes it.
+pub struct ButtonWindow<'a> {
+    container: Container<'a>,
+    hook: HHOOK,
+    /// After the container, since fields are dropped in order.
+    font: Font,
+}
+
+impl<'a> ButtonWindow<'a> {
+    /// Creates the window inside `parent`.
+    ///
+    /// # Safety
+    /// `parent` is a window of the calling thread, and lives as long as the result.
+    pub unsafe fn new(parent: *mut c_void, label: &str, on_press: OnPress<'a>) -> Option<Self> {
+        // SAFETY: the strings end in zero and outlive the calls; `parent` is valid by the
+        // caller's promise.
+        unsafe {
+            let dpi = GetDpiForWindow(parent).max(96);
+            let scaled = |x: i32| x * dpi as i32 / 96;
+            let style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
+            let size = (scaled(WIDTH), scaled(HEIGHT));
+            let this = Self {
+                container: Container::new(parent, style, size, on_press)?,
                 hook: SetWindowsHookExW(
                     WH_GETMESSAGE,
                     Some(keyboard_hook),
                     null_mut(),
                     GetCurrentThreadId(),
                 ),
-                font,
-                on_press,
-                class,
-                module,
-                _lifetime: PhantomData,
+                font: Font(message_font(dpi)),
             };
             let (button_class, label) = (wide("BUTTON"), wide(label));
             let button = CreateWindowExW(
@@ -132,15 +199,15 @@ impl<'a> ButtonWindow<'a> {
                 scaled(MARGIN),
                 scaled(WIDTH - 2 * MARGIN),
                 scaled(HEIGHT - 2 * MARGIN),
-                window,
+                this.container.window,
                 null_mut(),
-                module,
+                this.container.module,
                 null(),
             );
             if button.is_null() {
                 return None;
             }
-            SendMessageW(button, WM_SETFONT, font as WPARAM, 0);
+            SendMessageW(button, WM_SETFONT, this.font.0 as WPARAM, 0);
             // The button remembers the procedure it had, which ours passes everything on to.
             let standard = GetWindowLongPtrW(button, GWLP_WNDPROC);
             SetWindowLongPtrW(button, GWLP_USERDATA, standard);
@@ -152,21 +219,29 @@ impl<'a> ButtonWindow<'a> {
     /// Shows or hides the window.
     pub fn set_visible(&self, visible: bool) {
         // SAFETY: a stale handle makes the call fail, nothing else.
-        unsafe { ShowWindow(self.window, if visible { SW_SHOW } else { SW_HIDE }) };
+        unsafe {
+            ShowWindow(
+                self.container.window,
+                if visible { SW_SHOW } else { SW_HIDE },
+            )
+        };
     }
 }
 
 impl Drop for ButtonWindow<'_> {
     fn drop(&mut self) {
-        // SAFETY: the window goes first, so nothing can read the rest any more. The class
-        // stays registered while other instances have windows of it.
-        unsafe {
-            UnhookWindowsHookEx(self.hook);
-            DestroyWindow(self.window);
-            UnregisterClassW(self.class.as_ptr(), self.module);
-            DeleteObject(self.font);
-            drop(Box::from_raw(self.on_press));
-        }
+        // SAFETY: our own hook.
+        unsafe { UnhookWindowsHookEx(self.hook) };
+    }
+}
+
+/// A font, which must outlive the windows that use it.
+struct Font(HFONT);
+
+impl Drop for Font {
+    fn drop(&mut self) {
+        // SAFETY: our own font, and nothing uses it any more.
+        unsafe { DeleteObject(self.0) };
     }
 }
 
@@ -348,7 +423,7 @@ mod tests {
             for _ in 0..2 {
                 presses.set(0);
                 let ours = ButtonWindow::new(host, "Edit", on_press.clone()).unwrap();
-                let button = GetWindow(ours.window, GW_CHILD);
+                let button = GetWindow(ours.container.window, GW_CHILD);
 
                 let mut text = [0u16; 32];
                 let len = GetClassNameW(button, text.as_mut_ptr(), 32) as usize;
@@ -379,5 +454,20 @@ mod tests {
             }
             DestroyWindow(host);
         }
+    }
+
+    #[test]
+    fn another_thread_can_wake_this_one() {
+        let woken = Cell::new(0);
+        let messenger = Messenger::new(|| woken.set(woken.get() + 1)).unwrap();
+        let waker = messenger.waker();
+        std::thread::spawn(move || waker.wake()).join().unwrap();
+        assert_eq!(woken.get(), 0);
+        run_greedy_host();
+        assert_eq!(woken.get(), 1);
+        drop(messenger);
+        waker.wake();
+        run_greedy_host();
+        assert_eq!(woken.get(), 1);
     }
 }

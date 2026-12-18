@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The plugin's end of the connection to the editor.
+//!
+//! Each instance has a thread for it, from its first activation until the host removes it, so
+//! that an open editor shows all instances. It tells the editor every value that changes and passes on what the user does
+//! there. If the editor closes or crashes it keeps trying, so that a new editor finds the
+//! instance again. The audio thread knows nothing of all this.
+
+use std::hash::{BuildHasher, RandomState};
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::thread::{JoinHandle, sleep};
+use std::time::{Duration, Instant};
+use tonal_alloy_protocol::params::{COUNT, param};
+use tonal_alloy_protocol::{Connection, Edit, Message, PROTOCOL, Track, connect};
+
+/// What the link needs of a plugin, from a thread of its own.
+pub trait Target: Send + Sync + 'static {
+    /// Counts the blocks processed, to tell whether audio is running.
+    fn blocks(&self) -> u64;
+    /// The plain value of a parameter, as it is now.
+    fn value(&self, index: usize, is_running: bool) -> f64;
+    /// The track the plugin is on.
+    fn track(&self) -> Track;
+    /// Passes an edit to the host.
+    fn edit(&self, edit: Edit);
+}
+
+/// How often both directions are looked after.
+const TICK: Duration = Duration::from_millis(10);
+/// How often changed values are sent at most.
+const REPORT: Duration = Duration::from_millis(30);
+/// The wait between two attempts to find an editor.
+const RETRY: Duration = Duration::from_secs(1);
+/// Without a block for this long, audio is not running.
+const IDLE: Duration = Duration::from_millis(500);
+
+/// The running link. Dropping it ends it, within a few milliseconds.
+pub struct Link {
+    instance: u64,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Link {
+    pub fn new(target: Arc<dyn Target>) -> io::Result<Self> {
+        Self::with(target, connect)
+    }
+
+    fn with(
+        target: Arc<dyn Target>,
+        connect: impl Fn() -> io::Result<Connection> + Send + 'static,
+    ) -> io::Result<Self> {
+        let instance = RandomState::new().hash_one(std::process::id());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("Tonal Alloy editor link".into())
+            .spawn(move || {
+                while !stopped.load(Relaxed) {
+                    if let Ok(connection) = connect() {
+                        serve(connection, &*target, instance, &stopped);
+                    }
+                    let again = Instant::now() + RETRY;
+                    while !stopped.load(Relaxed) && Instant::now() < again {
+                        sleep(TICK);
+                    }
+                }
+            })?;
+        Ok(Self {
+            instance,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// The number by which the editor knows this instance.
+    pub fn instance(&self) -> u64 {
+        self.instance
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(thread) = self.thread.take() {
+            // the thread must not outlive the library its code is in
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(mut connection: Connection, target: &dyn Target, instance: u64, stop: &AtomicBool) {
+    let mut held = Vec::new();
+    // an error ends the connection, and the caller tries again
+    let _ = talk(&mut connection, target, instance, stop, &mut held);
+    // the editor can no longer let go of what it holds
+    for id in held {
+        target.edit(Edit::End { id });
+    }
+}
+
+fn talk(
+    connection: &mut Connection,
+    target: &dyn Target,
+    instance: u64,
+    stop: &AtomicBool,
+    held: &mut Vec<u32>,
+) -> io::Result<()> {
+    connection.send(&Message::Hello {
+        protocol: PROTOCOL,
+        instance,
+    });
+    let mut is_welcome = false;
+    let mut sent_track = None;
+    let mut sent = [None; COUNT];
+    let mut blocks = target.blocks();
+    let mut last_block: Option<Instant> = None;
+    let mut next_report = Instant::now();
+    while !stop.load(Relaxed) {
+        for message in connection.poll()? {
+            match message {
+                // another version says so in its own window
+                Message::Welcome { protocol } => is_welcome = protocol == PROTOCOL,
+                Message::Edit(edit) if is_welcome => {
+                    match edit {
+                        Edit::Begin { id } => held.push(id),
+                        Edit::End { id } => held.retain(|h| *h != id),
+                        Edit::Set { .. } => {}
+                    }
+                    target.edit(edit);
+                }
+                _ => {}
+            }
+        }
+        let now = Instant::now();
+        if target.blocks() != blocks {
+            blocks = target.blocks();
+            last_block = Some(now);
+        }
+        if is_welcome && now >= next_report {
+            next_report = now + REPORT;
+            let is_running = last_block.is_some_and(|t| now - t < IDLE);
+            let mut changed = Vec::new();
+            for (i, sent) in sent.iter_mut().enumerate() {
+                let value = target.value(i, is_running);
+                if sent.replace(value) != Some(value) {
+                    changed.push((param(i).id(), value));
+                }
+            }
+            if !changed.is_empty() {
+                connection.send(&Message::Values(changed));
+            }
+            let track = target.track();
+            if sent_track.as_ref() != Some(&track) {
+                connection.send(&Message::Track(track.clone()));
+                sent_track = Some(track);
+            }
+        }
+        sleep(TICK);
+    }
+    Ok(())
+}
+
+/// Starts the editor for an instance. If one is running already, the new one hands it the
+/// instance and ends.
+#[cfg(windows)]
+pub fn open_editor(instance: u64) -> Result<(), String> {
+    const FILE: &str = "Tonal Alloy Editor.exe";
+    let library = crate::window::library_path();
+    // beside the library, or in a folder above it: a VST3 plugin sits deep in a bundle
+    let editor = library
+        .ancestors()
+        .skip(1)
+        .take(5)
+        .map(|folder| folder.join(FILE))
+        .find(|file| file.is_file())
+        .ok_or_else(|| {
+            format!(
+                "{FILE} is missing. It belongs in the same folder as the plugin, or above it:\n{}",
+                library.display()
+            )
+        })?;
+    std::process::Command::new(&editor)
+        .arg(instance.to_string())
+        .current_dir(editor.parent().unwrap_or(&editor))
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("The editor could not be started: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+    use tonal_alloy_protocol::params::{GAIN, Values, of_band};
+    use tonal_alloy_protocol::{Listener, connect_to, listen_on};
+
+    #[derive(Default)]
+    struct Plugin {
+        values: Values,
+        blocks: AtomicU64,
+        track: Mutex<Track>,
+        edits: Mutex<Vec<Edit>>,
+    }
+
+    impl Target for Plugin {
+        fn blocks(&self) -> u64 {
+            self.blocks.load(Relaxed)
+        }
+        fn value(&self, index: usize, _: bool) -> f64 {
+            self.values.get(index)
+        }
+        fn track(&self) -> Track {
+            self.track.lock().unwrap().clone()
+        }
+        fn edit(&self, edit: Edit) {
+            self.edits.lock().unwrap().push(edit);
+        }
+    }
+
+    fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(x) = f() {
+                return x;
+            }
+            assert!(Instant::now() < end, "{what}");
+            sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Accepts the instance as the editor does, and waits for its first values.
+    fn welcome(listener: &Listener) -> (Connection, u64, Vec<(u32, f64)>) {
+        let mut c = listener.accept().unwrap();
+        let mut instance = 0;
+        let mut all = None;
+        until("no values", || {
+            for m in c.poll().unwrap() {
+                match m {
+                    Message::Hello { instance: i, .. } => {
+                        instance = i;
+                        c.send(&Message::Welcome { protocol: PROTOCOL });
+                    }
+                    Message::Values(v) => all = Some(v),
+                    // the last of the first report
+                    Message::Track(_) => return Some(()),
+                    other => panic!("{other:?}"),
+                }
+            }
+            None
+        });
+        (c, instance, all.unwrap())
+    }
+
+    #[test]
+    fn values_edits_and_a_crash_of_the_editor() {
+        let name = format!("tonal-alloy-test-link-{}", std::process::id());
+        let listener = listen_on(&name).unwrap();
+        let plugin = Arc::new(Plugin::default());
+        let link = Link::with(plugin.clone(), move || connect_to(&name)).unwrap();
+
+        let (mut editor, instance, all) = welcome(&listener);
+        assert_eq!(instance, link.instance());
+        assert_eq!(all.len(), COUNT);
+
+        // a change in the host arrives, alone
+        let gain = of_band(2, GAIN);
+        let id = param(gain).id();
+        plugin.values.set(gain, 4.5);
+        let drums = Track {
+            number: 4,
+            name: "Drums".into(),
+        };
+        *plugin.track.lock().unwrap() = drums.clone();
+        let mut got = Vec::new();
+        until("no change", || {
+            got.extend(editor.poll().unwrap());
+            (got.len() == 2).then_some(())
+        });
+        assert_eq!(
+            got,
+            [Message::Values(vec![(id, 4.5)]), Message::Track(drums)]
+        );
+
+        // the editor dies while the user holds a slider
+        editor.send(&Message::Edit(Edit::Begin { id }));
+        editor.send(&Message::Edit(Edit::Set { id, value: -3.0 }));
+        editor.poll().unwrap();
+        until("no edit", || {
+            (plugin.edits.lock().unwrap().len() == 2).then_some(())
+        });
+        drop(editor);
+        until("not let go", || {
+            (plugin.edits.lock().unwrap().len() == 3).then_some(())
+        });
+        assert_eq!(
+            *plugin.edits.lock().unwrap(),
+            [
+                Edit::Begin { id },
+                Edit::Set { id, value: -3.0 },
+                Edit::End { id }
+            ]
+        );
+
+        // a new editor gets everything again, from the same instance
+        let (_editor, again, all) = welcome(&listener);
+        assert_eq!(again, instance);
+        assert_eq!(all.len(), COUNT);
+
+        // removing the plugin does not wait for the editor
+        let start = Instant::now();
+        drop(link);
+        assert!(start.elapsed() < Duration::from_millis(200));
+    }
+}

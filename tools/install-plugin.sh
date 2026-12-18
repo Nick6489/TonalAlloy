@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Builds the plugin on Windows and puts both formats into a folder.
+# Builds the plugin and the editor on Windows and puts them into a folder.
 # Usage: tools/install-plugin.sh <folder>     for example: tools/install-plugin.sh /c/vst
 set -euo pipefail
 folder="${1:?folder}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 name="Tonal Alloy"
-cargo build --release --locked --manifest-path "$root/Cargo.toml" -p tonal-alloy-plugin
-library="$root/target/release/tonal_alloy_plugin.dll"
+# wxWidgets and Prism need CMake, which Visual Studio has but does not put on the path
+if ! command -v cmake >/dev/null; then
+  for cmake in "/c/Program Files"*/"Microsoft Visual Studio"/*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin; do
+    PATH="$PATH:$cmake"
+  done
+fi
+cargo build --release --locked --manifest-path "$root/Cargo.toml" -p tonal-alloy-plugin -p tonal-alloy-editor
+built="$root/target/release"
 bundle="$folder/$name.vst3/Contents/x86_64-win"
 mkdir -p "$bundle"
-cp "$library" "$bundle/$name.vst3"
-cp "$library" "$folder/$name.clap"
-echo "Installed $name (VST3 and CLAP) in $folder"
+cp "$built/tonal_alloy_plugin.dll" "$bundle/$name.vst3"
+cp "$built/tonal_alloy_plugin.dll" "$folder/$name.clap"
+cp "$built/tonal-alloy-editor.exe" "$folder/$name Editor.exe"
+echo "Installed $name (VST3, CLAP and the editor) in $folder"

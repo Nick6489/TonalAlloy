@@ -4,7 +4,7 @@
 
 Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, mastering, restoration and broadcasting, with a native, fully accessible interface. It is written in Rust and based on the filter design of [ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer).
 
-**This is an early version without an editor.** The plugin works as a static equalizer in VST3 and CLAP on Windows, through the host's own list of parameters. The editor and dynamic bands come next. Projects saved now may not load in later versions.
+**This is an early version.** The plugin works as a static equalizer in VST3 and CLAP on Windows, with its editor. Dynamic bands come next. Projects saved now may not load in later versions.
 
 ## What works today
 
@@ -13,6 +13,27 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - A response that follows the analog prototype up to the top of the spectrum.
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
 - 64-bit processing that never clips.
+- An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
+
+## Using the editor
+
+Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and the controls after it belong to the selected band. On a slider, the arrow keys and Page Up and Page Down change the value, and Enter lets you type an exact one.
+
+| Key | What it does |
+|---|---|
+| Ctrl+N, or Insert in the list | Add a band |
+| Space in the list, or Ctrl+B | Bypass the band |
+| Enter in the list | Go to the band's settings |
+| Ctrl+L | Back to the list |
+| Ctrl+Up, Ctrl+Down | Select another band from anywhere |
+| Ctrl+D | Duplicate |
+| Delete in the list, or Ctrl+Delete | Delete the band |
+| Ctrl+I | Invert the gain |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Ctrl+Shift+C, Ctrl+Shift+V | Copy a band, paste it as a new one, also in another tab |
+| Ctrl+Tab | Next track |
+
+Everything is also in the menus, and the bands have a context menu.
 
 The [development plan](docs/development-plan.md) explains how it works, what was measured and what comes next.
 
@@ -29,7 +50,7 @@ cargo run --release -p tonal-alloy-dsp --example bench
 
 To compare with the original C++ code yourself, see [tools/reference-harness](tools/reference-harness/README.md).
 
-To build the plugin on Windows and put it in a folder your host scans, run `bash tools/install-plugin.sh <folder>`.
+To build the plugin and its editor on Windows and put them in a folder your host scans, run `bash tools/install-plugin.sh <folder>`. This needs the C++ tools of Visual Studio with CMake. The first build takes several minutes, because it includes wxWidgets.
 
 ## License
 

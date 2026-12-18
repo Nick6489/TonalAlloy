@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Runs the editor with two simulated plugins on a desktop of its own, where it disturbs nobody,
+# and reports what a screen reader finds there through UI Automation. Needs Windows PowerShell 5.
+#   powershell -ExecutionPolicy Bypass -File tools/editor-check/check.ps1 <editor.exe> <fake_plugin.exe>
+param([Parameter(Mandatory)][string]$Editor, [Parameter(Mandatory)][string]$FakePlugin)
+$ErrorActionPreference = 'Stop'
+
+Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Automation;
+
+public static class Check {
+    [DllImport("user32", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateDesktop(string name, IntPtr a, IntPtr b, int flags, uint access, IntPtr c);
+    [DllImport("user32", SetLastError = true)] static extern bool SetThreadDesktop(IntPtr d);
+    [DllImport("user32")] static extern bool CloseDesktop(IntPtr d);
+    delegate bool EnumProc(IntPtr w, IntPtr l);
+    [DllImport("user32")] static extern bool EnumDesktopWindows(IntPtr d, EnumProc p, IntPtr l);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr w, out int pid);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
+    [DllImport("user32")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct StartupInfo {
+        public int cb; public string r1, desktop, title; public int x, y, w, h, cx, cy, fill, flags;
+        public short show, r2; public IntPtr r3, i, o, e;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct ProcessInfo { public IntPtr p, t; public int pid, tid; }
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcess(string app, StringBuilder line, IntPtr a, IntPtr b, bool inherit,
+        uint flags, IntPtr env, string dir, ref StartupInfo si, out ProcessInfo pi);
+
+    [StructLayout(LayoutKind.Sequential)] struct GuiInfo {
+        public int cb, flags; public IntPtr active, focus, capture, menu, move, caret; public int l, t, r, b;
+    }
+    [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo i);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+
+    // the window that keys go to; UI Automation knows the focus of the visible desktop only
+    static IntPtr Focus(IntPtr window) {
+        int pid; var info = new GuiInfo(); info.cb = Marshal.SizeOf(info);
+        GetGUIThreadInfo(GetWindowThreadProcessId(window, out pid), ref info);
+        return info.focus;
+    }
+
+    static string Class(IntPtr w) { var s = new StringBuilder(100); GetClassName(w, s, 100); return s.ToString(); }
+
+    const string Name = "TonalAlloyCheck";
+    static IntPtr desktop;
+
+    static Process Start(string exe, string args) {
+        var si = new StartupInfo { desktop = Name };
+        si.cb = Marshal.SizeOf(si);
+        ProcessInfo pi;
+        if (!CreateProcess(exe, new StringBuilder("\"" + exe + "\" " + args), IntPtr.Zero, IntPtr.Zero, false, 0,
+                IntPtr.Zero, null, ref si, out pi)) throw new System.ComponentModel.Win32Exception();
+        return Process.GetProcessById(pi.pid);
+    }
+
+    static IntPtr Window(int process, string title) {
+        IntPtr found = IntPtr.Zero;
+        EnumDesktopWindows(desktop, (w, l) => {
+            int pid; GetWindowThreadProcessId(w, out pid);
+            var text = new StringBuilder(200); GetWindowText(w, text, 200);
+            if (pid == process && IsWindowVisible(w) && text.ToString() == title) { found = w; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    static T Until<T>(string what, Func<T> f) where T : class {
+        var watch = Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < 8000) {
+            try { var x = f(); if (x != null) return x; } catch (ElementNotAvailableException) { }
+            Thread.Sleep(30);
+        }
+        throw new Exception("timed out: " + what);
+    }
+
+    static string Value(AutomationElement e) {
+        object p;
+        if (e.TryGetCurrentPattern(ValuePattern.Pattern, out p)) return " = \"" + ((ValuePattern)p).Current.Value + "\"";
+        if (e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) return " = " + ((TogglePattern)p).Current.ToggleState;
+        if (e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) return ((SelectionItemPattern)p).Current.IsSelected ? " (selected)" : "";
+        return "";
+    }
+
+    static void Dump(AutomationElement e, int depth, Action<string> log) {
+        var c = e.Current;
+        var type = c.ControlType.ProgrammaticName.Replace("ControlType.", "");
+        if (!c.IsOffscreen && type != "Thumb" && type != "ScrollBar")
+            log(new string(' ', 2 * depth) + type + " \"" + c.Name + "\"" + Value(e)
+                + (c.IsKeyboardFocusable ? " [focusable]" : "") + (c.IsEnabled ? "" : " [disabled]"));
+        if (type == "MenuBar" || type == "TitleBar") return;
+        for (var x = TreeWalker.ControlViewWalker.GetFirstChild(e); x != null; x = TreeWalker.ControlViewWalker.GetNextSibling(x))
+            Dump(x, depth + 1, log);
+    }
+
+    static AutomationElement Find(AutomationElement root, ControlType type, string name) {
+        foreach (AutomationElement e in root.FindAll(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, type),
+                new PropertyCondition(AutomationElement.NameProperty, name))))
+            if (!e.Current.IsOffscreen) return e;
+        return null;
+    }
+
+    static List<string> Rows(AutomationElement root) {
+        var rows = new List<string>();
+        foreach (AutomationElement e in root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)))
+            if (!e.Current.IsOffscreen) rows.Add(e.Current.Name);
+        return rows;
+    }
+
+    static void Expect(string what, bool ok, Action<string> log, ref int failures) {
+        log((ok ? "ok      " : "FAILED  ") + what);
+        if (!ok) failures++;
+    }
+
+    static int Body(string editorPath, string pluginPath, Action<string> log) {
+        int failures = 0;
+        Process editor = null;
+        var plugin = new Process();
+        var edits = new List<string>();
+        try {
+            plugin.StartInfo = new ProcessStartInfo(pluginPath, "2:Drums 1:Vocals") {
+                UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true };
+            plugin.OutputDataReceived += (s, a) => { if (a.Data != null) lock (edits) edits.Add(a.Data); };
+            Func<string, bool> said = x => { lock (edits) return edits.Contains(x); };
+            editor = Start(editorPath, "1");
+            var handle = IntPtr.Zero;
+            Until("window", () => (handle = Window(editor.Id, "Tonal Alloy")) != IntPtr.Zero ? "" : null);
+            var root = AutomationElement.FromHandle(handle);
+            Until("waiting text", () => Find(root, ControlType.Edit, "Status") ?? Find(root, ControlType.Document, "Status"));
+            Expect("without plugins it says what to do", true, log, ref failures);
+
+            plugin.Start(); plugin.BeginOutputReadLine();
+            Until("two tabs", () => Find(root, ControlType.TabItem, "2: Drums") != null && Find(root, ControlType.TabItem, "1: Vocals") != null ? "" : null);
+            var tabs = new List<string>();
+            foreach (AutomationElement e in root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem)))
+                tabs.Add(e.Current.Name);
+            Expect("tabs in track order: " + string.Join(" | ", tabs), string.Join("|", tabs) == "1: Vocals|2: Drums", log, ref failures);
+            object pattern;
+            Find(root, ControlType.TabItem, "2: Drums").TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern);
+            Expect("the instance asked for is shown", ((SelectionItemPattern)pattern).Current.IsSelected, log, ref failures);
+            Until("rows", () => Rows(root).Count == 2 ? "" : null);
+            Expect("rows: " + string.Join(" | ", Rows(root)), Rows(root)[0] == "1: High Pass, 80 Hz, Q 0.71"
+                && Rows(root)[1] == "2: Bell, 2.5 kHz, -3.5 dB, Q 0.71", log, ref failures);
+
+            log(""); log("What a screen reader finds:");
+            Dump(root, 0, log); log("");
+
+            Expect("a high pass has no gain", !Find(root, ControlType.Slider, "Gain").Current.IsEnabled, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6104, IntPtr.Zero); // Add Band
+            Until("a third row", () => Rows(root).Count == 3 ? "" : null);
+            Expect("a new band: " + Rows(root)[2], Rows(root)[2] == "3: Bell, 1 kHz, 0 dB, Q 0.71", log, ref failures);
+            Until("the plugin hears of it", () => said("Drums: Band 3 State = On") ? "" : null);
+            var slider = Find(root, ControlType.Slider, "Frequency");
+            Expect("the new band is the one being edited", Value(slider).Contains("1000.0 Hz"), log, ref failures);
+            // Enter goes from the list to the settings. It matters below, too: the list never sends
+            // the row that has the focus again, so that it is not read twice.
+            log("        focus before Enter: " + Class(Focus(handle)));
+            PostMessage(Focus(handle), 0x100, (IntPtr)13, (IntPtr)1);
+            Until("Enter leaves the list", () => Class(Focus(handle)) == "ComboBox" ? "" : null);
+            Expect("Enter goes to the settings of the band", true, log, ref failures);
+            ((ValuePattern)slider.GetCurrentPattern(ValuePattern.Pattern)).SetValue("123.4");
+            Until("the list follows", () => Rows(root)[2].Contains("123.4 Hz") ? "" : null);
+            Until("the plugin follows", () => said("Drums: Band 3 Frequency = 123.4") && said("Drums: end Band 3 Frequency") ? "" : null);
+            Expect("an exact frequency arrives, as one gesture", true, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6107, IntPtr.Zero); // Bypass
+            Until("bypassed", () => Rows(root)[2].EndsWith("bypassed") ? "" : null);
+            for (int i = 0; i < 3; i++) PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("three times undone", () => Rows(root).Count == 2 ? "" : null);
+            Expect("undo takes back bypass, frequency and the band", true, log, ref failures);
+
+            var second = Start(editorPath, "2");
+            Expect("a second copy hands over and ends", second.WaitForExit(5000), log, ref failures);
+            Until("the other tab", () => { object p; return Find(root, ControlType.TabItem, "1: Vocals").TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)
+                && ((SelectionItemPattern)p).Current.IsSelected ? "" : null; });
+            Expect("and its instance is shown", true, log, ref failures);
+
+            plugin.Kill();
+            Until("waiting again", () => Find(root, ControlType.Edit, "Status") ?? Find(root, ControlType.Document, "Status"));
+            Expect("when the plugins are gone, so are their tabs", true, log, ref failures);
+            PostMessage(handle, 0x10, IntPtr.Zero, IntPtr.Zero);
+            Expect("it closes", editor.WaitForExit(5000), log, ref failures);
+        } catch (Exception e) {
+            failures++; log("FAILED  " + e.Message);
+            if (editor != null && !editor.HasExited) log("        focus: " + Class(Focus(Window(editor.Id, "Tonal Alloy"))));
+            lock (edits) foreach (var x in edits) log("        plugin: " + x);
+            if (editor != null && editor.HasExited) log("        the editor has ended with code " + editor.ExitCode);
+            else try { Dump(AutomationElement.FromHandle(Window(editor.Id, "Tonal Alloy")), 4, log); } catch (Exception x) { log("        " + x.Message); }
+        } finally {
+            try { if (!plugin.HasExited) plugin.Kill(); } catch (InvalidOperationException) { }
+            if (editor != null && !editor.HasExited) editor.Kill();
+        }
+        return failures;
+    }
+
+    public static int Run(string editor, string plugin) {
+        int result = 1;
+        var lines = new List<string>();
+        desktop = CreateDesktop(Name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+        // the desktop can only be changed in a thread without windows
+        var thread = new Thread(() => {
+            SetThreadDesktop(desktop);
+            result = Body(editor, plugin, lines.Add);
+        });
+        thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start(); thread.Join();
+        CloseDesktop(desktop);
+        foreach (var x in lines) Console.WriteLine(x);
+        return result;
+    }
+}
+'@
+
+$env:TONAL_ALLOY_SILENT = '1'
+exit [Check]::Run((Resolve-Path $Editor).Path, (Resolve-Path $FakePlugin).Path)

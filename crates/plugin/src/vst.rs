@@ -14,24 +14,54 @@ use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::slice;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use tonal_alloy_dsp::BAND_COUNT;
+#[cfg(windows)]
+use tonal_alloy_protocol::Edit;
+use tonal_alloy_protocol::Track;
+use vst3::Steinberg::Vst::ChannelContext::{
+    IInfoListener, IInfoListenerTrait, kChannelIndexKey, kChannelNameKey,
+};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
 const CLASS_ID: TUID = uid(0x2E94_D7A1, 0x5B0C_4F6E, 0x9A31_C87D, 0xE046_1B59);
 
-/// What belongs to the user interface thread.
-struct Interface {
+/// What every thread sees.
+#[derive(Default)]
+struct Shared {
+    /// The values the processor has.
+    values: Values,
     /// The values as the host shows them. Playing back automation, a host tells the interface
     /// later than the processor, so these must not lead back into the audio.
     shown: Values,
+    /// Between activation and deactivation the processor gets its values from the host.
+    is_active: AtomicBool,
+    blocks: AtomicU64,
+    track: Mutex<Track>,
+    /// What the editor did, for the thread of the user interface to pass on.
+    #[cfg(windows)]
+    edits: Mutex<Vec<Edit>>,
+    #[cfg(windows)]
+    waker: Mutex<Option<crate::window::Waker>>,
+}
+
+/// What belongs to the thread of the user interface.
+struct Interface {
+    /// First, because it uses the others from its own thread until it ends.
+    #[cfg(windows)]
+    link: RefCell<Option<crate::link::Link>>,
+    #[cfg(windows)]
+    messenger: RefCell<Option<crate::window::Messenger<'static>>>,
+    #[cfg(windows)]
+    shared: Arc<Shared>,
     handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
 
 struct Component {
-    /// The values the processor has.
-    values: Values,
+    shared: Arc<Shared>,
     interface: Rc<Interface>,
     engine: UnsafeCell<Option<Engine>>,
     sample_rate: Cell<f64>,
@@ -45,16 +75,23 @@ impl Class for Component {
         IProcessContextRequirements,
         IEditController,
         IUnitInfo,
+        IInfoListener,
     );
 }
 
 impl Component {
     fn new() -> Self {
+        let shared = Arc::new(Shared::default());
         Self {
-            values: Values::default(),
+            shared: shared.clone(),
             interface: Rc::new(Interface {
-                shown: Values::default(),
-                handler: RefCell::new(None),
+                #[cfg(windows)]
+                link: None.into(),
+                #[cfg(windows)]
+                messenger: None.into(),
+                #[cfg(windows)]
+                shared,
+                handler: None.into(),
             }),
             engine: UnsafeCell::new(None),
             sample_rate: Cell::new(48_000.0),
@@ -73,10 +110,14 @@ impl Component {
 
 impl IPluginBaseTrait for Component {
     unsafe fn initialize(&self, _: *mut FUnknown) -> tresult {
+        #[cfg(windows)]
+        self.interface.start();
         kResultOk
     }
 
     unsafe fn terminate(&self) -> tresult {
+        #[cfg(windows)]
+        self.interface.stop();
         self.interface.handler.take();
         kResultOk
     }
@@ -136,7 +177,14 @@ impl IComponentTrait for Component {
     }
 
     unsafe fn setActive(&self, active: TBool) -> tresult {
-        let engine = (active != 0).then(|| Engine::new(self.sample_rate.get(), &self.values));
+        let engine =
+            (active != 0).then(|| Engine::new(self.sample_rate.get(), &self.shared.values));
+        self.shared.is_active.store(active != 0, Relaxed);
+        #[cfg(windows)]
+        if active != 0 {
+            // without a link everything but the editor works
+            let _ = self.interface.link_up();
+        }
         unsafe { *self.engine.get() = engine };
         kResultOk
     }
@@ -145,15 +193,15 @@ impl IComponentTrait for Component {
         let Some(state) = (unsafe { read_all(stream) }) else {
             return kInvalidArgument;
         };
-        if !self.values.load(&state) {
+        if !self.shared.values.load(&state) {
             return kResultFalse;
         }
-        self.interface.shown.load(&state);
+        self.shared.shown.load(&state);
         kResultOk
     }
 
     unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
-        unsafe { write_all(stream, &self.values.save()) }
+        unsafe { write_all(stream, &self.shared.values.save()) }
     }
 }
 
@@ -223,7 +271,8 @@ impl IAudioProcessorTrait for Component {
         let Some(engine) = (unsafe { &mut *self.engine.get() }) else {
             return kNotInitialized;
         };
-        engine.follow(&self.values);
+        self.shared.blocks.fetch_add(1, Relaxed);
+        engine.follow(&self.shared.values);
         unsafe {
             if data.symbolicSampleSize == SymbolicSampleSizes_::kSample64 as int32 {
                 let io = outputs(data, |bus| bus.__field0.channelBuffers64);
@@ -325,7 +374,7 @@ impl Component {
                         next_point[q] += 1;
                         if let Some(i) = index_of(id) {
                             let plain = param(i).to_plain(normalized);
-                            self.values.set(i, plain);
+                            self.shared.values.set(i, plain);
                             engine.apply(i, plain);
                         }
                     }
@@ -406,13 +455,14 @@ impl IEditControllerTrait for Component {
             return kInvalidArgument;
         };
         // the interface gives no length, but its strings have at most 128 units
-        #[allow(clippy::unnecessary_cast)] // the type differs between platforms
-        let units = (0..128)
-            .map(|i| unsafe { *string.add(i) } as u16)
-            .take_while(|c| *c != 0);
-        let text: String = char::decode_utf16(units)
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect();
+        let mut units = [0 as TChar; 128];
+        for (i, unit) in units.iter_mut().enumerate() {
+            *unit = unsafe { *string.add(i) };
+            if *unit == 0 {
+                break;
+            }
+        }
+        let text = read_wide(&units);
         let Some(plain) = p.parse(&text) else {
             return kResultFalse;
         };
@@ -429,14 +479,14 @@ impl IEditControllerTrait for Component {
     }
 
     unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
-        index_of(id).map_or(0.0, |i| param(i).to_normalized(self.interface.shown.get(i)))
+        index_of(id).map_or(0.0, |i| param(i).to_normalized(self.shared.shown.get(i)))
     }
 
     unsafe fn setParamNormalized(&self, id: ParamID, normalized: ParamValue) -> tresult {
         let Some(i) = index_of(id) else {
             return kInvalidArgument;
         };
-        self.interface.shown.set(i, param(i).to_plain(normalized));
+        self.shared.show(i, param(i).to_plain(normalized));
         kResultOk
     }
 
@@ -456,6 +506,38 @@ impl IEditControllerTrait for Component {
         }
         let _ = name;
         std::ptr::null_mut()
+    }
+}
+
+impl Shared {
+    /// Takes over a value on the side of the user interface.
+    fn show(&self, index: usize, plain: f64) {
+        self.shown.set(index, plain);
+        // an inactive processor would not hear of it, and the state is saved from its values
+        if !self.is_active.load(Relaxed) {
+            self.values.set(index, plain);
+        }
+    }
+}
+
+impl IInfoListenerTrait for Component {
+    unsafe fn setChannelContextInfos(&self, list: *mut IAttributeList) -> tresult {
+        let Some(list) = (unsafe { ComRef::from_raw(list) }) else {
+            return kInvalidArgument;
+        };
+        let track = self.shared.track.lock();
+        let mut track = track.unwrap_or_else(PoisonError::into_inner);
+        // a host may send only what has changed
+        let mut name = [0 as TChar; 128];
+        let size = size_of_val(&name) as uint32;
+        if unsafe { list.getString(kChannelNameKey, name.as_mut_ptr(), size) } == kResultTrue {
+            track.name = read_wide(&name);
+        }
+        let mut number = 0;
+        if unsafe { list.getInt(kChannelIndexKey, &mut number) } == kResultTrue {
+            track.number = number.try_into().unwrap_or(0);
+        }
+        kResultOk
     }
 }
 
@@ -549,7 +631,8 @@ impl IUnitInfoTrait for Component {
 #[cfg(windows)]
 mod view {
     use super::*;
-    use crate::window::{self, ButtonWindow};
+    use crate::link::{Link, Target, open_editor};
+    use crate::window::{self, ButtonWindow, Messenger};
     use std::ffi::CStr;
 
     pub struct View {
@@ -570,19 +653,95 @@ mod view {
         type Interfaces = (IPlugView,);
     }
 
-    impl Interface {
-        /// A complete gesture, which hosts record as automation and pass to the processor.
-        fn edit(&self, index: usize, plain: f64) {
-            let p = param(index);
-            self.shown.set(index, plain);
-            let Some(handler) = self.handler.borrow().clone() else {
-                return;
+    impl Target for Shared {
+        fn blocks(&self) -> u64 {
+            self.blocks.load(Relaxed)
+        }
+
+        fn value(&self, index: usize, is_running: bool) -> f64 {
+            // only the processor hears automation for certain, and only while it runs
+            let from = if is_running {
+                &self.values
+            } else {
+                &self.shown
             };
-            unsafe {
-                handler.beginEdit(p.id());
-                handler.performEdit(p.id(), p.to_normalized(plain));
-                handler.endEdit(p.id());
+            from.get(index)
+        }
+
+        fn track(&self) -> Track {
+            let track = self.track.lock();
+            track.unwrap_or_else(PoisonError::into_inner).clone()
+        }
+
+        fn edit(&self, edit: Edit) {
+            let edits = self.edits.lock();
+            edits.unwrap_or_else(PoisonError::into_inner).push(edit);
+            let waker = self.waker.lock();
+            if let Some(waker) = *waker.unwrap_or_else(PoisonError::into_inner) {
+                waker.wake();
             }
+        }
+    }
+
+    impl Interface {
+        pub fn start(self: &Rc<Self>) {
+            let this = Rc::downgrade(self);
+            let messenger = Messenger::new(move || {
+                if let Some(this) = this.upgrade() {
+                    this.pass_on_edits();
+                }
+            });
+            *self
+                .shared
+                .waker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = messenger.as_ref().map(Messenger::waker);
+            self.messenger.replace(messenger);
+        }
+
+        pub fn stop(&self) {
+            self.link.take();
+            self.messenger.take();
+        }
+
+        /// Hosts accept edits from the thread of the user interface only.
+        fn pass_on_edits(&self) {
+            let edits = {
+                let edits = self.shared.edits.lock();
+                std::mem::take(&mut *edits.unwrap_or_else(PoisonError::into_inner))
+            };
+            let handler = self.handler.borrow().clone();
+            for edit in edits {
+                let (Edit::Begin { id } | Edit::Set { id, .. } | Edit::End { id }) = edit;
+                let Some(i) = index_of(id) else { continue };
+                if let Edit::Set { value, .. } = edit {
+                    self.shared.show(i, value);
+                }
+                let Some(handler) = &handler else { continue };
+                unsafe {
+                    match edit {
+                        Edit::Begin { .. } => handler.beginEdit(id),
+                        Edit::Set { value, .. } => {
+                            handler.performEdit(id, param(i).to_normalized(value))
+                        }
+                        Edit::End { .. } => handler.endEdit(id),
+                    };
+                }
+            }
+        }
+
+        /// Starts the link if there is none, and returns the number of this instance.
+        pub fn link_up(&self) -> Result<u64, String> {
+            let mut link = self.link.borrow_mut();
+            if let Some(link) = &*link {
+                return Ok(link.instance());
+            }
+            let new = Link::new(self.shared.clone()).map_err(|e| e.to_string())?;
+            Ok(link.insert(new).instance())
+        }
+
+        fn open_editor(&self) -> Result<(), String> {
+            open_editor(self.link_up()?)
         }
     }
 
@@ -602,13 +761,11 @@ mod view {
             }
             let interface = self.interface.clone();
             let on_press = Rc::new(move |owner| {
-                if window::ask(owner, crate::QUESTION) {
-                    for (i, plain) in crate::EXAMPLE {
-                        interface.edit(i, plain);
-                    }
+                if let Err(problem) = interface.open_editor() {
+                    window::tell(owner, &problem);
                 }
             });
-            let window = unsafe { ButtonWindow::new(parent, "Edit in Tonal Alloy", on_press) };
+            let window = unsafe { ButtonWindow::new(parent, crate::BUTTON, on_press) };
             let created = window.is_some();
             self.window.replace(window);
             if created { kResultOk } else { kResultFalse }
@@ -704,6 +861,15 @@ unsafe fn write_all(stream: *mut IBStream, bytes: &[u8]) -> tresult {
     } else {
         kResultFalse
     }
+}
+
+/// The text up to the first zero.
+#[allow(clippy::unnecessary_cast)] // the type differs between platforms
+fn read_wide(units: &[TChar]) -> String {
+    let units = units.iter().map(|u| *u as u16).take_while(|u| *u != 0);
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
 }
 
 fn copy_wide(text: &str, to: &mut [TChar]) {

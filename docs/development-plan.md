@@ -215,14 +215,32 @@ Our needs are narrow: one effect, a fixed parameter list, one native button. Pha
 
 **The decision is made: we keep this shell.** Still open are Steinberg's own validator and the button on macOS.
 
-## Plugin and helper
+## Plugin and editor
 
-- **One helper for all instances.** Namplivi works this way and it suits keyboard users: one window, one place to switch between tracks. A crash affects every open editor but no audio, because each plugin holds its own state.
-- **Transport.** Namplivi uses a loopback TCP port and a secret token. We use a named pipe or Unix domain socket restricted to the current user, so that no port is opened.
-- **Handshake.** We keep Namplivi's good idea that the frame format and the first message never change, so different versions can always tell each other they do not match.
-- **Authority.** The plugin owns all state. The helper sends requests such as "begin gesture, set, end gesture", and the plugin passes them to the host as automation.
-- **Threads.** The audio thread exchanges parameters through atomics and analysis data through a bounded ring. It never waits.
-- **Launch.** The plugin window has one native button, "Edit in Tonal Alloy". Each instance has a random identifier, stored only while it runs, so duplicated tracks never collide.
+The helper application is the program `Tonal Alloy Editor`.
+
+- **One editor for all instances, with a tab for each.** A tab is called after the number and name of its track, and the tabs are in the order of the tracks. Every instance joins by itself when the host activates it. A crash of the editor affects no audio, because each plugin holds its own state, and a new editor finds all instances again within about a second.
+- **Track numbers** come from the host. VST3 defines a way to pass them; CLAP passes only the name.
+- **Starting it.** The button in the plugin's window starts the editor with the number of the instance. If one is running, [Doorbell](https://github.com/accessware/doorbell) hands the number over, and the running one comes to the front with that tab.
+- **Transport.** A named pipe, or a Unix domain socket, which only the same user can open. Namplivi uses a loopback TCP port and a secret token; a pipe needs neither.
+- **Versions.** The form of a frame and the greeting never change, an idea from Namplivi, so that different versions can always tell each other that they do not match.
+- **Authority.** The plugin owns all state. The editor sends "begin, set, end", and the plugin passes it to the host as automation: directly in CLAP, and in VST3 through the thread of the user interface, as the standard demands.
+- **Threads.** Each instance has one thread for the connection. The audio thread exchanges parameters through atomics, and knows nothing of the editor.
+- **Echoes.** What the plugin reports about a parameter within 0.7 seconds of the user's own change waits, so that a slider never jumps back while it is moved. Undo treats all steps until the user rests for 0.4 seconds as one change.
+- **Quiet automation.** While the host moves parameters, the control with the focus follows only when the movement rests, so that a screen reader does not read every step.
+
+### Libraries from Accessware
+
+QuietList for the bands, Doorbell for the single running copy, wx-utils for forms, window size and dialogs, and Prismer for announcements. Prismer speaks only if a real screen reader is running, never through another voice.
+
+Two findings worth keeping:
+
+- A QuietList must be created while its window is not visible, or AccessKit ends the program. Our tabs are created hidden.
+- On Windows, a pipe that does not wait reports "empty" and "closed" alike to a reader. A sign of life every 0.2 seconds tells them apart.
+
+### How it is tested
+
+`tools/editor-check` runs the real editor with simulated plugins on a desktop of its own, and looks at it through UI Automation, as a screen reader does: names, roles, values, tabs, an exact frequency, undo, a second copy, and plugins that disappear. What it cannot judge is how all this sounds and feels.
 
 ## Workspace
 
@@ -230,9 +248,9 @@ Our needs are narrow: one effect, a fixed parameter list, one native button. Pha
 |---|---|---|
 | `crates/design` | Specification, prototypes, digital design, responses | Phase 1, done |
 | `crates/dsp` | Filters, bands, routing; later dynamics and correction | Phase 2, working |
-| `crates/protocol` | Messages between plugin and helper; the parameter list moves here when the helper needs it | Phase 2 |
-| `crates/plugin` | CLAP and VST3 shell, parameter list, state, launch button | Phase 2, working |
-| `crates/helper` | wxDragon application | Phase 2 |
+| `crates/protocol` | Parameter list, state, and the connection between plugin and editor | Phase 2, working |
+| `crates/plugin` | CLAP and VST3 shell, launch button, link to the editor | Phase 2, working |
+| `crates/editor` | wxDragon application | Phase 2, working |
 | `crates/analysis` | Spectrum, loudness, curve fitting | Phase 5 |
 | `tools/reference-harness` | Runs the upstream code | Phase 1, done |
 
@@ -295,4 +313,6 @@ Phase 2 so far:
 
 The filter structure is not a parameter yet. All bands run in direct form, the reference's default. The parameter comes when there are more structures to choose from, because adding choices later would move the automation of existing projects.
 
-Next: the protocol between plugin and helper, then the helper with the band list.
+- The editor: a tab per instance, the list of bands, ExactSlider for all continuous values, undo and redo, and the band operations of the brief except finding bands by frequency.
+
+Still missing from Phase 2: the editor's button on macOS, presets, the choice of the filter structure, and use in practice over some time.

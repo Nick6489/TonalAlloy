@@ -6,6 +6,9 @@ use crate::params::{BYPASS, COUNT, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::params::*;
 use clack_extensions::state::{PluginState, PluginStateImpl};
+use clack_extensions::track_info::{
+    HostTrackInfo, PluginTrackInfo, PluginTrackInfoImpl, TrackInfoBuffer,
+};
 use clack_plugin::events::event_types::{
     ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent,
 };
@@ -15,24 +18,42 @@ use clack_plugin::stream::{InputStream, OutputStream};
 use std::ffi::CStr;
 use std::fmt::Write as _;
 use std::io::{Read, Write as _};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
+use tonal_alloy_protocol::{Edit, Track};
 
 pub struct Shell;
 
 /// What every thread sees.
 pub struct Shared<'a> {
-    values: Values,
-    /// Changes made in the plugin's own window that the host has not heard of.
-    unreported: [AtomicBool; COUNT],
+    core: Arc<Core>,
     #[cfg_attr(not(windows), allow(dead_code))]
     host: HostSharedHandle<'a>,
 }
+
+struct Core {
+    values: Values,
+    /// What the editor did to each parameter that the host has not heard of: a set of the
+    /// `BEGIN`, `VALUE` and `END` bits.
+    unreported: [AtomicU8; COUNT],
+    /// `HELD` while the host believes that the user holds the parameter.
+    held: [AtomicU8; COUNT],
+    blocks: AtomicU64,
+    track: Mutex<Track>,
+}
+
+const BEGIN: u8 = 1;
+const VALUE: u8 = 2;
+const END: u8 = 4;
 
 impl<'a> PluginShared<'a> for Shared<'a> {}
 
 pub struct MainThread<'a> {
     host: HostMainThreadHandle<'a>,
     shared: &'a Shared<'a>,
+    /// Declared before anything it uses, so that it ends first.
+    #[cfg(windows)]
+    link: std::cell::RefCell<Option<crate::link::Link>>,
     #[cfg(windows)]
     window: std::cell::RefCell<Option<crate::window::ButtonWindow<'a>>>,
 }
@@ -48,7 +69,8 @@ impl Plugin for Shell {
         builder
             .register::<PluginAudioPorts>()
             .register::<PluginParams>()
-            .register::<PluginState>();
+            .register::<PluginState>()
+            .register::<PluginTrackInfo>();
         #[cfg(windows)]
         builder.register::<clack_extensions::gui::PluginGui>();
     }
@@ -66,8 +88,13 @@ impl DefaultPluginFactory for Shell {
 
     fn new_shared(host: HostSharedHandle<'_>) -> Result<Shared<'_>, PluginError> {
         Ok(Shared {
-            values: Values::default(),
-            unreported: [const { AtomicBool::new(false) }; COUNT],
+            core: Arc::new(Core {
+                values: Values::default(),
+                unreported: [const { AtomicU8::new(0) }; COUNT],
+                held: [const { AtomicU8::new(0) }; COUNT],
+                blocks: AtomicU64::new(0),
+                track: Mutex::default(),
+            }),
             host,
         })
     }
@@ -80,12 +107,14 @@ impl DefaultPluginFactory for Shell {
             host,
             shared,
             #[cfg(windows)]
+            link: None.into(),
+            #[cfg(windows)]
             window: None.into(),
         })
     }
 }
 
-impl Shared<'_> {
+impl Core {
     /// The parameter and value an event sets, if it sets one of ours.
     fn change(event: &UnknownEvent) -> Option<(usize, f64)> {
         let Some(CoreEventSpace::ParamValue(event)) = event.as_core_event() else {
@@ -95,18 +124,45 @@ impl Shared<'_> {
         Some((index, param(index).clap_to_plain(event.value())))
     }
 
-    /// Reports our own changes as complete gestures, which hosts record as automation.
+    /// Reports what the editor did as gestures, which hosts record as automation.
     fn report(&self, out: &mut OutputEvents) {
         for (i, unreported) in self.unreported.iter().enumerate() {
-            if unreported.swap(false, Relaxed) {
-                let id = ClapId::new(param(i).id());
-                let value = param(i).to_clap(self.values.get(i));
-                // a full queue loses the report, not the value
+            let what = unreported.swap(0, Relaxed);
+            if what == 0 {
+                continue;
+            }
+            let id = ClapId::new(param(i).id());
+            // a full queue loses the report, not the value
+            if what & BEGIN != 0 && self.held[i].swap(1, Relaxed) == 0 {
                 let _ = out.try_push(ParamGestureBeginEvent::new(0, id));
+            }
+            if what & VALUE != 0 {
+                let value = param(i).to_clap(self.values.get(i));
                 let _ = out.try_push(ParamValueEvent::new(0, id, Pckn::match_all(), value));
+            }
+            if what & END != 0 && self.held[i].swap(0, Relaxed) == 1 {
                 let _ = out.try_push(ParamGestureEndEvent::new(0, id));
             }
         }
+    }
+
+    /// Takes note of an edit, for the next [`report`](Self::report).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn edit(&self, edit: Edit) {
+        let (id, value, what) = match edit {
+            Edit::Begin { id } => (id, None, BEGIN),
+            Edit::Set { id, value } => (id, Some(value), VALUE),
+            Edit::End { id } => (id, None, END),
+        };
+        let Some(i) = index_of(id) else { return };
+        if let Some(value) = value {
+            self.values.set(i, value);
+        }
+        if what == BEGIN {
+            // taken up again before the host heard of the end: it was never let go
+            self.unreported[i].fetch_and(!END, Relaxed);
+        }
+        self.unreported[i].fetch_or(what, Relaxed);
     }
 
     fn flush(&self, input: &InputEvents, output: &mut OutputEvents) {
@@ -125,13 +181,19 @@ pub struct Processor<'a> {
 impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> {
     fn activate(
         _: HostAudioProcessorHandle<'a>,
-        _: &MainThread<'a>,
+        main: &MainThread<'a>,
         shared: &'a Shared<'a>,
         config: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
+        main.read_track();
+        #[cfg(windows)]
+        // without a link everything but the editor works
+        let _ = main.link_up();
+        #[cfg(not(windows))]
+        let _ = main;
         Ok(Self {
             shared,
-            engine: Engine::new(config.sample_rate, &shared.values),
+            engine: Engine::new(config.sample_rate, &shared.core.values),
         })
     }
 
@@ -141,7 +203,8 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         mut audio: Audio,
         events: Events,
     ) -> Result<ProcessStatus, PluginError> {
-        self.engine.follow(&self.shared.values);
+        self.shared.core.blocks.fetch_add(1, Relaxed);
+        self.engine.follow(&self.shared.core.values);
         let mut pair = audio
             .port_pair(0)
             .ok_or(PluginError::Message("no audio ports"))?;
@@ -155,7 +218,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
                 self.run(&events, &mut io, Engine::process_single);
             }
         }
-        self.shared.report(events.output);
+        self.shared.core.report(events.output);
         Ok(ProcessStatus::ContinueIfNotQuiet)
     }
 }
@@ -190,7 +253,7 @@ impl Processor<'_> {
         }
         let mut done = 0;
         for event in events.input {
-            let Some((i, value)) = Shared::change(event) else {
+            let Some((i, value)) = Core::change(event) else {
                 continue;
             };
             let at = (event.header().time() as usize).clamp(done, len);
@@ -199,7 +262,7 @@ impl Processor<'_> {
                 &mut io.each_mut().map(|c| &mut c[done..at]),
             );
             done = at;
-            self.shared.values.set(i, value);
+            self.shared.core.values.set(i, value);
             self.engine.apply(i, value);
         }
         process(&mut self.engine, &mut io.each_mut().map(|c| &mut c[done..]));
@@ -208,7 +271,7 @@ impl Processor<'_> {
 
 impl PluginAudioProcessorParams for Processor<'_> {
     fn flush(&mut self, input: &InputEvents, output: &mut OutputEvents) {
-        self.shared.flush(input, output);
+        self.shared.core.flush(input, output);
     }
 }
 
@@ -266,7 +329,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 
     fn get_value(&self, id: ClapId) -> Option<f64> {
         let i = index_of(id.get())?;
-        Some(param(i).to_clap(self.shared.values.get(i)))
+        Some(param(i).to_clap(self.shared.core.values.get(i)))
     }
 
     fn value_to_text(
@@ -289,20 +352,20 @@ impl PluginMainThreadParams for MainThread<'_> {
     }
 
     fn flush(&self, input: &InputEvents, output: &mut OutputEvents) {
-        self.shared.flush(input, output);
+        self.shared.core.flush(input, output);
     }
 }
 
 impl PluginStateImpl for MainThread<'_> {
     fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
-        output.write_all(&self.shared.values.save())?;
+        output.write_all(&self.shared.core.values.save())?;
         Ok(())
     }
 
     fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
         let mut state = Vec::new();
         input.read_to_end(&mut state)?;
-        if !self.shared.values.load(&state) {
+        if !self.shared.core.values.load(&state) {
             return Err(PluginError::Message("not a Tonal Alloy state"));
         }
         // the host reads the values again only when told to
@@ -313,12 +376,90 @@ impl PluginStateImpl for MainThread<'_> {
     }
 }
 
+impl MainThread<'_> {
+    fn read_track(&self) {
+        let mut host = self.host;
+        let mut buffer = TrackInfoBuffer::new();
+        let name = host
+            .get_extension::<HostTrackInfo>()
+            .and_then(|e| e.get(&mut host, &mut buffer))
+            .and_then(|info| Some(String::from_utf8_lossy(info.name()?).into_owned()));
+        let track = &self.shared.core.track;
+        *track.lock().unwrap_or_else(PoisonError::into_inner) = Track {
+            // not part of CLAP
+            number: 0,
+            name: name.unwrap_or_default(),
+        };
+    }
+}
+
+impl PluginTrackInfoImpl for MainThread<'_> {
+    fn changed(&self) {
+        self.read_track();
+    }
+}
+
 #[cfg(windows)]
 mod gui {
     use super::*;
+    use crate::link::{Link, Target, open_editor};
     use crate::window::{self, ButtonWindow};
     use clack_extensions::gui::*;
     use std::rc::Rc;
+
+    /// What the link's thread uses. It ends with [`MainThread`], which the host outlives.
+    struct Remote {
+        core: Arc<Core>,
+        host: HostSharedHandle<'static>,
+    }
+
+    impl Target for Remote {
+        fn blocks(&self) -> u64 {
+            self.core.blocks.load(Relaxed)
+        }
+
+        fn value(&self, index: usize, _: bool) -> f64 {
+            self.core.values.get(index)
+        }
+
+        fn track(&self) -> Track {
+            let track = self.core.track.lock();
+            track.unwrap_or_else(PoisonError::into_inner).clone()
+        }
+
+        fn edit(&self, edit: Edit) {
+            self.core.edit(edit);
+            // without this a host that is not processing would not ask
+            if let Some(params) = self.host.get_extension::<HostParams>() {
+                params.request_flush(&self.host);
+            }
+        }
+    }
+
+    impl MainThread<'_> {
+        /// Starts the link if there is none, and returns the number of this instance.
+        pub fn link_up(&self) -> Result<u64, String> {
+            let mut link = self.link.borrow_mut();
+            if let Some(link) = &*link {
+                return Ok(link.instance());
+            }
+            // SAFETY: only the lifetime changes. The handle is used by the link's thread alone,
+            // which ends when `self` is dropped, before the host's end.
+            let host = unsafe {
+                std::mem::transmute::<HostSharedHandle<'_>, HostSharedHandle<'static>>(
+                    self.shared.host,
+                )
+            };
+            let core = self.shared.core.clone();
+            let new = Link::new(Arc::new(Remote { core, host })).map_err(|e| e.to_string())?;
+            Ok(link.insert(new).instance())
+        }
+
+        fn open_editor(&self) -> Result<(), String> {
+            self.read_track();
+            open_editor(self.link_up()?)
+        }
+    }
 
     impl PluginGuiImpl for MainThread<'_> {
         fn is_api_supported(&self, c: GuiConfiguration) -> bool {
@@ -365,21 +506,17 @@ mod gui {
             let parent = parent
                 .as_win32_hwnd()
                 .ok_or(PluginError::Message("not a Win32 window"))?;
-            let shared = self.shared;
+            let this: *const Self = self;
+            // SAFETY: the window belongs to `self` and is gone before it.
+            let this = unsafe { &*this };
             let on_press = Rc::new(move |owner| {
-                if window::ask(owner, crate::QUESTION) {
-                    for (i, plain) in crate::EXAMPLE {
-                        shared.values.set(i, plain);
-                        shared.unreported[i].store(true, Relaxed);
-                    }
-                    if let Some(params) = shared.host.get_extension::<HostParams>() {
-                        params.request_flush(&shared.host);
-                    }
+                if let Err(problem) = this.open_editor() {
+                    window::tell(owner, &problem);
                 }
             });
             // SAFETY: the host gives us its window on the main thread, and calls `destroy`
             // before it removes it.
-            let window = unsafe { ButtonWindow::new(parent, "Edit in Tonal Alloy", on_press) };
+            let window = unsafe { ButtonWindow::new(parent, crate::BUTTON, on_press) };
             self.window
                 .replace(Some(window.ok_or(PluginError::Message("no window"))?));
             Ok(())

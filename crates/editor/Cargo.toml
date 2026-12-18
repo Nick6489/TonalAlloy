@@ -1,0 +1,27 @@
+[package]
+name = "tonal-alloy-editor"
+description = "The editor of Tonal Alloy: one window for every instance of the plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tonal-alloy-editor"
+path = "src/main.rs"
+
+[dependencies]
+tonal-alloy-protocol = { path = "../protocol" }
+doorbell = "0.1.2"
+exact-slider = "0.1.0"
+prismer = { version = "0.1.7", features = ["static"] }
+quiet-list = "0.1.2"
+wx-utils = "0.5.3"
+wxdragon = { version = "0.9.25", default-features = false }
+
+[build-dependencies]
+embed-manifest = "1.5.1"
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "tonal-alloy-protocol"
+description = "The parameters of Tonal Alloy and the connection between plugin and editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tonal-alloy-dsp = { path = "../dsp" }
+interprocess = "2.4.11"
+
+[target.'cfg(windows)'.dependencies]
+widestring = "1"
+
+[lints]
+workspace = true
