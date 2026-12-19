@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Linear phase: the curve of minimum phase, no turned phase, and the latency it says.
+
+use std::f64::consts::TAU;
+use tonal_alloy_design::{
+    Cascade, DirectForm, FilterSpec, FilterType, Response, Slope, StateVariable, design,
+};
+use tonal_alloy_dsp::{
+    Audition, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, LinearPhase,
+    ParametricFilter, Smoothing, Threshold,
+};
+
+const FS: f64 = 48_000.0;
+const HALF: usize = 4096;
+const LATENCY: usize = LinearPhase::latency_of(HALF);
+type Eq = Equalizer<DirectForm>;
+
+fn linear(half: usize) -> Option<Box<LinearPhase>> {
+    Some(Box::new(LinearPhase::new(half, FS)))
+}
+
+fn plain() -> Eq {
+    Eq::new(FS, Smoothing::default())
+}
+
+fn new() -> Eq {
+    plain().with_linear_phase(linear(HALF))
+}
+
+fn bell(frequency_hz: f64, gain_db: f64) -> FilterSpec {
+    FilterSpec {
+        frequency_hz,
+        gain_db,
+        q: 1.0,
+        ..FilterSpec::default()
+    }
+}
+
+fn dynamics() -> Dynamics {
+    Dynamics {
+        state: DynamicsState::On,
+        target_db: -12.0,
+        threshold: Threshold::Manual(-30.0),
+        attack_ms: 5.0,
+        release_ms: 50.0,
+        ..Dynamics::default()
+    }
+}
+
+fn noise(seed: u64, n: usize) -> Vec<f64> {
+    let mut s = seed;
+    (0..n)
+        .map(|i| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let x = (s >> 11) as f64 / (1u64 << 52) as f64 - 1.0;
+            x * if (i / 3000) % 2 == 0 { 0.5 } else { 0.02 }
+        })
+        .collect()
+}
+
+fn play(eq: &mut Eq, sound: &[Vec<f64>; 2], block: usize) -> [Vec<f64>; 2] {
+    let [mut l, mut r] = sound.clone();
+    for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+        eq.process(&mut [l, r]);
+    }
+    [l, r]
+}
+
+fn worst(a: &[f64], b: &[f64]) -> f64 {
+    let pairs = a.iter().zip(b);
+    pairs.fold(0.0, |m, (a, b)| m.max((a - b).abs()))
+}
+
+fn late(x: &[f64], by: usize) -> Vec<f64> {
+    [&vec![0.0; by][..], &x[..x.len() - by]].concat()
+}
+
+/// What comes out for an impulse at the given levels, from a kernel's length before the latency to
+/// one after it.
+fn kernel(eq: &mut Eq, half: usize, left: f64, right: f64) -> [Vec<f64>; 2] {
+    eq.settle();
+    let latency = LinearPhase::latency_of(half);
+    // the first kernel needs a moment to be made
+    let start = 2 * half;
+    let mut sound = [
+        vec![0.0; start + latency + half],
+        vec![0.0; start + latency + half],
+    ];
+    (sound[0][start], sound[1][start]) = (left, right);
+    let out = play(eq, &sound, 512);
+    out.map(|x| x[start + latency - half..].to_vec())
+}
+
+/// The response at `w` of a kernel around its middle: real, if it is symmetric.
+fn at(kernel: &[f64], w: f64) -> f64 {
+    let half = kernel.len() / 2;
+    let pairs = kernel.iter().enumerate();
+    pairs
+        .map(|(i, x)| x * (w * (i as f64 - half as f64)).cos())
+        .sum()
+}
+
+fn magnitude(spec: &FilterSpec, w: f64) -> f64 {
+    let cascade: Cascade<StateVariable> = design(spec, FS);
+    cascade.response(w).norm_sqr().sqrt()
+}
+
+#[test]
+fn every_type_has_the_same_curve_and_no_phase() {
+    for kind in FilterType::ALL {
+        for slope in [Slope::Db12, Slope::Db48] {
+            let spec = FilterSpec {
+                kind,
+                slope,
+                ..bell(700.0, 9.0)
+            };
+            let mut eq = new();
+            eq.set_band(3, spec, BandState::On, ChannelMode::Stereo);
+            let [k, r] = kernel(&mut eq, HALF, 1.0, 0.5);
+            assert!(worst(&k, &r.iter().map(|x| 2.0 * x).collect::<Vec<_>>()) < 1e-14);
+            for i in 1..HALF {
+                assert!((k[HALF - i] - k[HALF + i]).abs() < 1e-14, "{spec:?}");
+            }
+            for hz in [30.0, 200.0, 600.0, 700.0, 900.0, 3000.0, 12_000.0, 23_000.0] {
+                let w = TAU * hz / FS;
+                let (got, want) = (at(&k, w).abs(), magnitude(&spec, w));
+                // a null has a corner, which no kernel of limited length reaches. Measured: 5.9e-3
+                // there, and 2.9e-4 at worst elsewhere, for the flat tilt at 30 Hz
+                let is_null = kind == FilterType::Notch && hz == 700.0;
+                let most = if is_null { 7e-3 } else { 5e-4 };
+                assert!((got - want).abs() < most, "{spec:?} {hz}: {got} {want}");
+            }
+        }
+    }
+}
+
+/// What README.md says about how low each length reaches.
+#[test]
+fn longer_kernels_reach_lower() {
+    let off = |half: usize, spec: FilterSpec| {
+        let mut eq = plain().with_linear_phase(linear(half));
+        eq.set_band(0, spec, BandState::On, ChannelMode::Stereo);
+        let [k, _] = kernel(&mut eq, half, 1.0, 0.0);
+        (0..120).fold(0.0f64, |most, i| {
+            let w = TAU * 20.0 * 1.04f64.powi(i) / FS;
+            let db = 20.0 * (at(&k, w).abs() / magnitude(&spec, w)).log10();
+            most.max(db.abs())
+        })
+    };
+    for hz in [30.0, 50.0, 100.0, 200.0] {
+        for q in [1.0, 4.0] {
+            let spec = FilterSpec { q, ..bell(hz, 6.0) };
+            let all = [2048, 4096, 8192, 16_384].map(|half| off(half, spec));
+            println!("{hz:5} Hz, Q {q}: {all:.2?} dB");
+            // a little ripple may be larger in the longer one once both are exact
+            assert!(all.windows(2).all(|w| w[1] < w[0].max(0.01)), "{all:?}");
+        }
+    }
+    assert!(off(4096, bell(50.0, 6.0)) < 0.05);
+}
+
+#[test]
+fn every_channel_mode_has_its_part() {
+    let specs = [300.0, 1000.0, 1200.0, 1500.0, 4000.0].map(|hz| bell(hz, 9.0));
+    let mut eq = new();
+    for (i, (spec, mode)) in specs.iter().zip(ChannelMode::ALL).enumerate() {
+        // the band numbers must not decide
+        eq.set_band(9 - i, *spec, BandState::On, mode);
+    }
+    let (a, b) = (0.8, -0.3);
+    let [l, r] = kernel(&mut eq, HALF, a, b);
+    for hz in [250.0, 1100.0, 5000.0] {
+        let w = TAU * hz / FS;
+        let [stereo, left, right, mid, side] = specs.map(|s| magnitude(&s, w));
+        let (x, y) = (a * stereo * left, b * stereo * right);
+        let (m, s) = (0.5 * (x + y) * mid, 0.5 * (x - y) * side);
+        assert!((at(&l, w) - (m + s)).abs() < 1e-4);
+        assert!((at(&r, w) - (m - s)).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn without_bands_and_in_bypass_the_input_comes_later() {
+    let sound = [noise(1, 40_000), noise(2, 40_000)];
+    let mut eq = new();
+    assert_eq!(eq.latency(), LATENCY);
+    let out = play(&mut eq, &sound, 512);
+    for c in 0..2 {
+        // the first kernel is made while the first segment is heard
+        assert!(worst(&out[c], &late(&sound[c], LATENCY)) < 1e-14);
+    }
+    eq.set_band(0, bell(300.0, 9.0), BandState::On, ChannelMode::Mid);
+    eq.set_bypassed(true);
+    eq.settle();
+    let out = play(&mut eq, &sound, 512);
+    assert!((0..2).all(|c| out[c] == late(&sound[c], LATENCY)));
+}
+
+/// Bands with dynamics are the same as without linear phase, only later.
+#[test]
+fn dynamic_bands_stay_as_they_are() {
+    let sound = [noise(3, 60_000), noise(4, 60_000)];
+    let set = |mut eq: Eq| {
+        eq.set_band(0, bell(900.0, 6.0), BandState::On, ChannelMode::Stereo);
+        eq.set_dynamics(0, dynamics());
+        eq.settle();
+        eq
+    };
+    let there = play(&mut set(new()), &sound, 512);
+    let here = play(&mut set(plain()), &sound, 512);
+    for c in 0..2 {
+        assert!(worst(&there[c], &late(&here[c], LATENCY)) < 1e-13);
+    }
+}
+
+type Change = (&'static str, fn(&mut Eq));
+const CHANGES: [Change; 13] = [
+    ("frequency", |eq| {
+        eq.set_band(0, bell(400.0, 12.0), BandState::On, ChannelMode::Stereo);
+    }),
+    ("type", |eq| {
+        let spec = FilterSpec {
+            kind: FilterType::LowShelf,
+            slope: Slope::Db48,
+            ..bell(300.0, 12.0)
+        };
+        eq.set_band(0, spec, BandState::On, ChannelMode::Stereo);
+    }),
+    ("channels", |eq| {
+        eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Side);
+    }),
+    ("dynamics on", |eq| eq.set_dynamics(0, dynamics())),
+    ("delta of the dynamics", |eq| {
+        eq.set_solo(Some(Audition::AllDynamics));
+    }),
+    ("delta of a dynamic band", |eq| {
+        eq.set_solo(Some(Audition::Band(0)));
+    }),
+    ("dynamics off", |eq| {
+        eq.set_dynamics(0, Dynamics::default());
+    }),
+    ("range", |eq| eq.set_solo(Some(Audition::Range(0)))),
+    ("no solo", |eq| eq.set_solo(None)),
+    ("gain scale", |eq| eq.set_gain_scale(-0.5)),
+    ("longer", |eq| eq.set_linear_phase(linear(8192))),
+    ("minimum phase", |eq| {
+        assert!(eq.take_old_linear_phase().is_some());
+        eq.set_linear_phase(None);
+    }),
+    ("linear phase", |eq| {
+        assert!(eq.take_old_linear_phase().is_some());
+        assert_eq!(eq.latency(), 0);
+        eq.set_linear_phase(linear(1024));
+    }),
+];
+
+#[test]
+fn no_change_clicks() {
+    const STEP: usize = 38_400;
+    let mut eq = new();
+    eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Stereo);
+    eq.settle();
+    let n = STEP * (CHANGES.len() + 1);
+    let sine: Vec<f64> = (0..n)
+        .map(|i| 0.2 * (TAU * 100.0 * i as f64 / FS).sin())
+        .collect();
+    let mut sound = [sine.clone(), sine.iter().map(|x| 0.3 * x).collect()];
+    let [l, r] = &mut sound;
+    for (i, (l, r)) in l.chunks_mut(STEP).zip(r.chunks_mut(STEP)).enumerate() {
+        if i > 0 {
+            CHANGES[i - 1].1(&mut eq);
+        }
+        eq.process(&mut [l, r]);
+    }
+    let high = FilterSpec {
+        kind: FilterType::HighPass,
+        slope: Slope::Db96,
+        frequency_hz: 4000.0,
+        ..FilterSpec::default()
+    };
+    let [l, r] = &mut sound;
+    ParametricFilter::<DirectForm>::new(high, FS, Smoothing::default()).process(&mut [l, r]);
+    for (i, (name, _)) in CHANGES.iter().enumerate() {
+        let range = STEP * (i + 1)..STEP * (i + 2);
+        let all = sound[0][range.clone()].iter().chain(&sound[1][range]);
+        let db = 20.0 * all.fold(1e-20f64, |m, x| m.max(x.abs())).log10();
+        println!("{name:26} {db:7.1} dBFS");
+        assert!(db < -80.0, "{name}: {db} dBFS");
+    }
+}
+
+#[test]
+fn the_block_size_does_not_show() {
+    const STEP: usize = 20_000;
+    let render = |block: usize| {
+        let mut eq = new();
+        eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Stereo);
+        eq.set_band(1, bell(2000.0, -6.0), BandState::On, ChannelMode::Mid);
+        let n = STEP * CHANGES.len();
+        let (mut l, mut r) = (noise(8, n), noise(9, n));
+        for (i, (l, r)) in l.chunks_mut(STEP).zip(r.chunks_mut(STEP)).enumerate() {
+            CHANGES[i].1(&mut eq);
+            for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+                eq.process(&mut [l, r]);
+            }
+        }
+        [l, r].concat()
+    };
+    let whole = render(STEP);
+    for block in [1, 61, 64, 4801] {
+        assert!(render(block) == whole, "block size {block}");
+    }
+}
+
+#[test]
+fn the_deltas_add_up() {
+    let sound = [noise(3, 60_000), noise(4, 60_000)];
+    let hear = |what: Option<Audition>| {
+        let mut eq = new();
+        for (index, mode) in ChannelMode::ALL.into_iter().enumerate() {
+            let spec = bell(200.0 * (index + 1) as f64, 5.0);
+            eq.set_band(index, spec, BandState::On, mode);
+        }
+        eq.set_dynamics(2, dynamics());
+        eq.set_solo(what);
+        eq.settle();
+        play(&mut eq, &sound, 700).concat()
+    };
+    let sum = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a + b).collect::<Vec<_>>();
+    let input = sound.each_ref().map(|x| late(x, LATENCY)).concat();
+    let output = hear(None);
+    let all = hear(Some(Audition::All));
+    assert!(worst(&sum(&input, &all), &output) < 1e-12);
+    let (moving, fixed) = (
+        hear(Some(Audition::AllDynamics)),
+        hear(Some(Audition::AllStatic)),
+    );
+    assert!(worst(&sum(&moving, &fixed), &all) < 1e-12);
+    assert!(moving.iter().any(|x| x.abs() > 0.02));
+    // each band where it is: the dynamic one first, then the others by their channels
+    let bands = (0..5).map(|band| hear(Some(Audition::Band(band))));
+    let bands = bands.collect::<Vec<_>>();
+    assert!(bands.iter().all(|b| b.iter().any(|x| x.abs() > 0.02)));
+    let linear = [0, 1, 3, 4]
+        .iter()
+        .fold(vec![0.0; output.len()], |a, b| sum(&a, &bands[*b as usize]));
+    // what is left is the dynamic band before the others
+    let rest: Vec<f64> = all.iter().zip(&linear).map(|(a, b)| a - b).collect();
+    assert!(worst(&rest, &bands[2]) < 1e-12);
+}
+
+#[test]
+fn broken_input_is_survived() {
+    let mut eq = new();
+    eq.set_band(0, bell(300.0, 6.0), BandState::On, ChannelMode::Stereo);
+    eq.settle();
+    let mut bad = [vec![f64::NAN; 700], vec![f64::INFINITY; 700]];
+    let [l, r] = &mut bad;
+    eq.process(&mut [l, r]);
+    let sound = [noise(1, 60_000), noise(2, 60_000)];
+    let out = play(&mut eq, &sound, 512);
+    let all = out[0][20_000..].iter().chain(&out[1][20_000..]);
+    let peak = all.fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(peak > 0.1 && peak < 2.0, "{peak}");
+    assert!(out.iter().flatten().all(|x| x.is_finite()));
+}

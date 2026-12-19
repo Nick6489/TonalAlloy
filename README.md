@@ -14,7 +14,8 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
 - Gentle bells and shelves side by side instead of one after the other, if you want that.
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
-- No latency, unless you ask for a lookahead.
+- Linear phase for all bands without dynamics, if you want it, in four resolutions.
+- No latency, unless you ask for linear phase or a lookahead.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
 
@@ -113,6 +114,29 @@ A band can only react to a loud sound after it has begun. With the Lookahead sli
 This delays the output by the same time, also when no band is dynamic and when the equalizer is bypassed. The host is told and moves the other tracks to match. At 0 ms, where it starts, there is no latency at all. The latency changes a moment after the slider has come to rest. In the CLAP version, the host restarts the plugin for that, so automatic thresholds learn anew. The lookahead cannot be automated.
 
 The choice Bypassed in the Dynamics box holds the band at its own gain, while its detector keeps listening.
+
+## Linear phase
+
+An equalizer normally turns the phase of the sound around the frequencies it changes. This is called minimum phase, has no latency, and is what you want most of the time. With Linear in the Phase box after Lookahead, the bands have the same curve and turn no phase. That helps when an equalized track is mixed with another recording of the same sound, or in mastering.
+
+It has a price. The output comes later, and the host is told, so that other tracks move along. Also, what a filter makes ring now rings before a sound as well as after it. Steep or narrow bands at low frequencies can be heard as a soft swell before a drum hit.
+
+The Linear phase resolution box appears with it. A higher one is exact down to lower frequencies, and has more latency:
+
+| Resolution | Latency at 48 kHz | Bell of 6 dB, Q 1, error at most | The same with Q 4 |
+|---|---|---|---|
+| Low | 2,816 samples, 59 ms | 0.1 dB at 50 Hz | 0.8 dB at 100 Hz, 0.1 dB at 200 Hz |
+| Medium | 5,632 samples, 117 ms | 0.05 dB at 30 Hz | 0.7 dB at 50 Hz, 0.1 dB at 100 Hz |
+| High | 11,264 samples, 235 ms | exact at 30 Hz | 0.4 dB at 30 Hz, 0.1 dB at 50 Hz |
+| Very High | 22,528 samples, 469 ms | exact at 30 Hz | 0.04 dB at 30 Hz |
+
+Things to know:
+
+- Bands with dynamics stay in minimum phase, and come before the others.
+- A notch is not infinitely deep. With Q 1 at 1 kHz it takes away 48 dB at Medium, and 6 dB more with each step up. Remove hum in minimum phase.
+- An all pass does nothing, because all it does is turn the phase.
+- There is no parallel form in linear phase.
+- Switching the phase or the resolution makes the sound pause for as long as the new latency. Neither can be automated.
 
 ## Parallel form
 

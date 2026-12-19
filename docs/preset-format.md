@@ -33,6 +33,8 @@ A preset is a text file in [JSON](https://www.json.org), encoded in UTF-8, with 
 | Invert Polarity | Off, On |
 | Parallel Form | Off, On. Tonal Alloy leaves it out when it is off, because the first versions do not know it. |
 | Lookahead | 0 to 20, in ms. The same holds for 0. |
+| Phase | Minimum, Linear. The same holds for Minimum. |
+| Linear Phase Resolution | Low, Medium, High, Very High. The same holds for Medium. |
 | Bands | A list of the bands in use, in any order |
 
 Each band:
@@ -84,7 +86,8 @@ These have no equivalent yet. The import reports them where they change the soun
 | There | Here |
 |---|---|
 | Pass scale of low pass and high pass filters | Full strength |
-| Matched, mixed and zero phase | Minimum phase |
+| Matched and mixed phase | Minimum phase |
+| Zero phase | Linear phase at the resolution Medium. There, the phase is only corrected in full above 190 Hz. |
 | Static gain and auto gain compensation | No compensation |
 | Output of only left, right, mid or side | Everything |
 

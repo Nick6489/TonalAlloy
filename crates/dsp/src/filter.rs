@@ -20,7 +20,7 @@ const SILENCE: f64 = 1e-30;
 
 /// No audio is 300 dB over full scale. A state there is the trace of a broken input, and could
 /// ring for minutes before it came back into range.
-const ABSURD: f64 = 1e15;
+pub(crate) const ABSURD: f64 = 1e15;
 
 type ChannelState = [[f64; 2]; MAX_SECTIONS];
 

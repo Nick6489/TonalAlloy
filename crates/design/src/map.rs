@@ -422,6 +422,35 @@ impl Factors {
         }
     }
 
+    /// The squared magnitude at `w` radians per sample, for `sine = sin²(w / 2)`. In this form no
+    /// digits are lost near DC, where the poles and zeros of a filter are close to each other.
+    #[inline]
+    pub fn power(&self, sine: f64) -> f64 {
+        let cosine = 1.0 - sine;
+        match *self {
+            Self::First {
+                gain,
+                zero_dc,
+                zero,
+                pole,
+            } => {
+                let above = zero_dc * zero_dc * cosine + zero * zero * sine;
+                gain * gain * above / (cosine + pole * pole * sine)
+            }
+            Self::Second {
+                gain,
+                numerator,
+                denominator,
+            } => {
+                let of = |f: &Factor| {
+                    let real = f.dc * cosine - f.nyquist * sine;
+                    real * real + f.middle * f.middle * sine * cosine
+                };
+                gain * gain * of(&numerator) / of(&denominator)
+            }
+        }
+    }
+
     pub(crate) fn scaled(mut self, by: f64) -> Self {
         match &mut self {
             Self::First { gain, .. } | Self::Second { gain, .. } => *gain *= by,

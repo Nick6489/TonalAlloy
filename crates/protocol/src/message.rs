@@ -10,7 +10,7 @@
 use tonal_alloy_dsp::Audition;
 
 /// The version of everything after the welcome. Both sides must have the same.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 /// The longest frame anybody sends. Anything longer is not one of ours.
 const MAX_FRAME: usize = 1 << 16;

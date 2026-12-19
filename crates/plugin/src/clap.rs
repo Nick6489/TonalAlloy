@@ -453,6 +453,7 @@ impl PluginTrackInfoImpl for MainThread<'_> {
 #[cfg(windows)]
 mod gui {
     use super::*;
+    use crate::engine::Timing;
     use crate::link::{Link, Target, open_editor};
     use crate::window::{self, ButtonWindow};
     use clack_extensions::gui::*;
@@ -493,7 +494,7 @@ mod gui {
             }
         }
 
-        fn new_latency(&self) -> Option<u32> {
+        fn new_timing(&self) -> Option<Timing> {
             self.core.latency.wanted(&self.core.values)
         }
 

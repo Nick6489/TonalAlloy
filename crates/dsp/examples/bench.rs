@@ -6,8 +6,8 @@ use std::hint::black_box;
 use std::time::Instant;
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Realization, Slope, StateVariable};
 use tonal_alloy_dsp::{
-    BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, ParametricFilter, Smoothing,
-    Threshold,
+    BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, LinearPhase, ParametricFilter,
+    Smoothing, Threshold,
 };
 
 const BLOCK: usize = 512;
@@ -118,6 +118,54 @@ fn bench_dynamic(
     println!("{name:28} {best:9.2} ns/frame");
 }
 
+/// Static bands in linear phase: on average, and the longest block of 64 frames. One band moves in
+/// the second round.
+fn bench_linear(name: &str, half: usize) {
+    for moves in [false, true] {
+        let linear = Box::new(LinearPhase::new(half, 48_000.0));
+        let mut eq = Equalizer::<DirectForm>::new(48_000.0, Smoothing::default())
+            .with_linear_phase(Some(linear));
+        let spec = |i: usize| FilterSpec {
+            frequency_hz: 300.0 * (1.0 + 0.3 * i as f64),
+            gain_db: 3.0,
+            slope: if i == 0 { Slope::Db96 } else { Slope::Db12 },
+            ..FilterSpec::default()
+        };
+        for i in 0..24 {
+            let mode = if i % 2 == 0 {
+                ChannelMode::Stereo
+            } else {
+                ChannelMode::Side
+            };
+            eq.set_band(i, spec(i), BandState::On, mode);
+        }
+        eq.settle();
+        let (mut l, mut r) = ([0.01; 64], [0.02; 64]);
+        let mut times: Vec<f64> = (0..20_000)
+            .map(|n| {
+                if moves {
+                    let gain_db = f64::from(n % 100) * 0.1;
+                    let spec = FilterSpec { gain_db, ..spec(0) };
+                    eq.set_band(0, spec, BandState::On, ChannelMode::Stereo);
+                }
+                let start = Instant::now();
+                eq.process(&mut [&mut l, &mut r]);
+                start.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        black_box((&l, &r));
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        times.sort_by(f64::total_cmp);
+        // the few longest are the system's
+        let long = times[times.len() - 40];
+        let what = if moves { "moving" } else { "at rest" };
+        println!(
+            "{name:28} {:9.2} ns/frame, longest block {long:.0} of 1333 µs, {what}",
+            mean * 1000.0 / 64.0
+        );
+    }
+}
+
 fn main() {
     bench_dynamic("24 bells, moving", Slope::Db12, 24, -40.0, false, false);
     bench_dynamic(
@@ -153,6 +201,13 @@ fn main() {
         false,
         true,
     );
+    for (name, half) in [
+        ("24 bells, linear, low", 2048),
+        ("24 bells, linear, medium", 4096),
+        ("24 bells, linear, very high", 16_384),
+    ] {
+        bench_linear(name, half);
+    }
     if std::env::args().any(|a| a == "dynamic") {
         return;
     }

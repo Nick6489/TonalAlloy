@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 use tonal_alloy_design::{
     AnalogSection, Cascade, DirectForm, FilterSpec, FilterType, Response, Slope, StateVariable,
-    design, design_parallel, design_prototype,
+    design, design_factors, design_parallel, design_prototype,
 };
 
 struct Case {
@@ -174,6 +174,23 @@ fn prototypes_match_the_reference() {
         }
         let d = distance(&ours, &case.ideal);
         assert!(d < TOLERANCE, "{:?}: {d:e}", case.spec);
+    }
+}
+
+/// Compared with the state variable form, which keeps more digits near DC than the direct one.
+#[test]
+fn the_power_is_that_of_the_response() {
+    for case in cases() {
+        let svf: Cascade<StateVariable> = design(&case.spec, case.sample_rate);
+        let factors = design_factors(&case.spec, case.sample_rate);
+        for i in 1..40 {
+            let w = PI * f64::from(i) / 40.0;
+            let sine = (0.5 * w).sin().powi(2);
+            let power: f64 = factors.sections().iter().map(|s| s.power(sine)).product();
+            let want = svf.response(w).norm_sqr();
+            let error = (power - want).abs();
+            assert!(error < 1e-7 * want.max(1e-12), "{:?} w {w}", case.spec);
+        }
     }
 }
 

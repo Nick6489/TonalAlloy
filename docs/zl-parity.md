@@ -50,6 +50,7 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 | A sidechain that is asked for but not connected | The detectors hear the input instead | They hear silence |
 | A setting that moves | 1 ms ramps; type, slope and bypass switch at once | 10 to 20 ms paths and fades without clicks. A second later both null again at -296 dB. |
 | Output gain | Moves by a factor of 1 in half a second, so +30 dB take 15 seconds | Moves as fast as the gain of a band |
+| Zero phase | Corrects the phase towards the analog curve, fully above 190 Hz, with 8192 samples of latency | Linear phase at all frequencies, with the curve that minimum phase has here, in four resolutions. Tested by itself, not with a null test: the two are built differently. |
 | Automatic gain | Clips at 0 dBFS | Never clips. Not built yet. |
 
 ## Not the same yet
@@ -57,7 +58,7 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 | What | State |
 |---|---|
 | Pass scale | Planned for Phase 3 |
-| Matched, mixed and zero phase | Planned for Phase 4 |
+| Matched and mixed phase | Planned for Phase 4 |
 | Static and automatic gain compensation | Planned for Phase 5 |
 | Output of only left, right, mid or side | Not planned yet |
 | EQ matching | Will not be built. [Tone Trace](https://github.com/dgl1984/ToneTrace/) does that job. |

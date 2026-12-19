@@ -17,7 +17,7 @@ Each statement about the reference carries its kind of evidence:
 3. Keep the filter structure a global setting.
 4. Build a thin plugin shell of our own on `clack` (CLAP) and `vst3`, instead of adopting a framework. This needs a short trial before Phase 2 commits to it.
 5. Use one helper process for all plugin instances, over named pipes or Unix domain sockets.
-6. Move phase correction kernels off the audio thread, in double precision.
+6. Make the kernels for linear phase in double precision, on the audio thread but spread over time. A worker thread was planned, but then the sound of a moving band would depend on how busy the computer is, also when rendering.
 
 ## How the reference works
 
@@ -154,7 +154,7 @@ Tonal Alloy takes nothing from this interface. What it must do better, and how w
 | Detector, transfer curve, follower | Direct port first, then selectable channel linking | 3 |
 | Relative and automatic threshold | Port, made independent of block size | 3 |
 | Parallel structure | Direct port, with transitions of our own. Done | 3 |
-| Phase correction | Port the targets, redesign the engine | 4 |
+| Phase correction | Linear phase is our own design, done for bands without dynamics. Matched phase is open | 4 |
 | Static gain compensation | Replace the fitted estimate by the real combined response | 5 |
 | Loudness matching | Port (gated, K-weighted) | 5 |
 | Adaptive gain | Redesign: loudness-based, adjustable time, no clipper | 5 |
@@ -164,8 +164,8 @@ Tonal Alloy takes nothing from this interface. What it must do better, and how w
 ### Practical improvements
 
 - Frequency and Q that keep moving while dynamics are on. Redesigning a bell costs about 110 ns per sample (from the last benchmark row), so 24 bands moving all the time would take about 13 % of one core at 48 kHz.
-- Correction kernels built on a worker thread, swapped with a crossfade, in double precision.
-- Selectable correction length. Longer windows reach lower, at the price of latency, which can be stated exactly.
+- Correction kernels swapped with a crossfade, in double precision. Done for linear phase.
+- Selectable correction length. Longer windows reach lower, at the price of latency, which can be stated exactly. Done for linear phase.
 - Detector linking by maximum, average, independent channels or a blend.
 
 ### Needs research
@@ -189,7 +189,7 @@ Direct form and state variable have the same response, so mixing those two is sa
 | Band list | `quiet-list` 0.1.2 | MIT | On Windows it draws itself and describes itself through AccessKit |
 | Speech | `prismer` 0.1.7 | MIT; Prism itself is MPL-2.0 | Only where a native control cannot speak |
 | IPC | `interprocess` 2.4 | 0BSD or Apache-2.0 | Named pipes and Unix domain sockets |
-| FFT | `realfft` 3.5 | MIT | Phase 4; to be compared with upstream's `zldsp_fft` (Apache-2.0) |
+| FFT | `realfft` 3.5 | MIT | In use for linear phase |
 
 The design and DSP crates depend on nothing but the Rust standard library.
 
@@ -330,7 +330,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 702 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 704 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
@@ -375,4 +375,17 @@ The latency is reported in both formats, and only changes once the slider has re
 
 Still missing from Phase 3: the pass scale.
 
-Next is Phase 4: the phase as a setting, with minimum phase as the default. It uses the same reporting of latency.
+Phase 4 so far:
+
+- Linear phase for bands without dynamics, in four resolutions. Minimum phase, without latency, is the default.
+
+It does not correct the minimum phase filters as the reference does, but filters with symmetric kernels made from the curves of the bands. The sound is cut into segments of an eighth of the kernel's length, which overlap by half and fade into each other. Each is filtered with enough room that nothing wraps around. So a band that rests is one exact filter, and one that changes fades by itself. The target is the curve of our own minimum phase filters and not the analog one, so that switching changes the phase and nothing else. Left, right, mid and side bands are one matrix and need no second pass.
+
+The work for each segment is spread over fixed samples. 24 bands take 205 ns per frame at Medium and 235 at Very High, which is 1 % of one core, and 790 and 900 while one of them moves. The longest block of 64 frames takes 0.27 ms of its 1.33 at Very High, or 0.34 while a band moves. Nothing is allocated or freed on the audio thread. A VST3 gets a new phase from the thread of the interface and gives the old one back.
+
+Kernels that are level for half of their length and then fade were the most accurate of five shapes tried, among those without a sharp end.
+
+Next, in this order:
+
+1. Linear phase for bands with dynamics, at the shorter resolutions. The engine can already take a new curve for every segment. The gain then moves in steps of one segment that fade into each other, so short attacks become slower: how much has to be measured against minimum phase. It may be released as an experiment, and is then called that in the editor and the documentation.
+2. Matched phase with little latency, if it is worth having beside the two.

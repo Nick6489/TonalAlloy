@@ -203,6 +203,8 @@ pub struct Page {
     /// Settings of the whole equalizer, by index.
     output: [(usize, ExactSlider); 3],
     switches: [(usize, CheckBox); 3],
+    /// The phase, and its resolution, which is only shown for linear phase.
+    phase: [(usize, StaticText, Choice); 2],
     /// The parameters the user holds, with the time of the last change.
     held: RefCell<HashMap<usize, Instant>>,
     /// Our own recent changes, each with what the plugin has reported since.
@@ -220,12 +222,12 @@ fn choice(form: &Form<Panel>, label: &str, field: usize) -> (usize, Choice) {
     (field, control)
 }
 
-/// A choice that is hidden while it does nothing, with its label.
-fn hidden_choice(form: &Form<Panel>, parent: &Panel, field: usize) -> (StaticText, Choice) {
-    let name = sentence(param(of_band(0, field)).field.name);
+/// A choice with its label, which can be hidden while it does nothing.
+fn hidden_choice(form: &Form<Panel>, parent: &Panel, index: usize) -> (StaticText, Choice) {
+    let name = sentence(param(index).field.name);
     let label = StaticText::builder(parent).with_label(&name).build();
     let control = Choice::builder(parent).build();
-    if let Range::Choice(names) = param(of_band(0, field)).field.range {
+    if let Range::Choice(names) = param(index).field.range {
         names.iter().for_each(|n| control.append(n));
     }
     control.set_accessibility_label(&name);
@@ -454,7 +456,7 @@ impl Page {
             for field in fields.into_iter().filter(|f| *f != 0) {
                 let index = of_band(0, field);
                 if matches!(param(index).field.range, Range::Choice(_)) {
-                    let (label, control) = hidden_choice(&form, &panel, field);
+                    let (label, control) = hidden_choice(&form, &panel, index);
                     label.show(false);
                     control.show(false);
                     labels.push((field, label));
@@ -501,6 +503,10 @@ impl Page {
             (LOOKAHEAD, lookahead),
         ]
         .map(|(index, look)| (index, slider(&form, &panel, index, &look)));
+        let phase = [PHASE, RESOLUTION].map(|index| {
+            let (label, control) = hidden_choice(&form, &panel, index);
+            (index, label, control)
+        });
         let parallel = form.check_box("Pa&rallel form");
         let invert = form.check_box("Invert &polarity");
         let bypass_all = form.check_box("Byp&ass equalizer");
@@ -535,6 +541,7 @@ impl Page {
             moved_label,
             output,
             switches: [(PARALLEL, parallel), (INVERT, invert), (BYPASS, bypass_all)],
+            phase,
             held: RefCell::default(),
             recent: RefCell::default(),
             moved: Cell::default(),
@@ -629,6 +636,16 @@ impl Page {
                 }
             });
         });
+        for &(index, _, control) in &self.phase {
+            let on = page.clone();
+            control.on_selection_changed(move |_| {
+                on(&|p| {
+                    if let Some(value) = control.get_selection() {
+                        p.change(&param(index).name(), &[(index, f64::from(value))]);
+                    }
+                });
+            });
+        }
         for &(index, control) in &self.switches {
             let on = page.clone();
             control.on_toggled(move |_| {
@@ -934,6 +951,30 @@ impl Page {
         }
         for (index, control) in &self.switches {
             show_check(control, values[*index] >= 0.5);
+        }
+        self.show_phase(&values);
+    }
+
+    fn show_phase(&self, values: &Values) {
+        for (index, _, control) in &self.phase {
+            let value = values[*index] as u32;
+            if control.get_selection() != Some(value) {
+                control.set_selection(value);
+            }
+        }
+        let is_linear = values[PHASE] >= 0.5;
+        // in linear phase there is no parallel form
+        enable(&self.switches[0].1, !is_linear);
+        let (_, label, control) = &self.phase[1];
+        if control.is_shown() != is_linear {
+            // a hidden control cannot keep the focus
+            let lost = !is_linear && control.has_focus();
+            label.show(is_linear);
+            control.show(is_linear);
+            self.panel.layout();
+            if lost {
+                self.phase[0].2.set_focus();
+            }
         }
     }
 

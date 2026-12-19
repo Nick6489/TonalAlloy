@@ -74,6 +74,11 @@ pub fn design<R: Realization>(spec: &FilterSpec, sample_rate: f64) -> Cascade<R>
     build::<Digital>(spec, sample_rate).map(R::realize)
 }
 
+/// Designs the same sections without a structure, to look at their response.
+pub fn design_factors(spec: &FilterSpec, sample_rate: f64) -> Cascade<Factors> {
+    build::<Digital>(spec, sample_rate)
+}
+
 /// Designs what a filter in parallel form adds to its input, for an added gain of 1: the output
 /// is the input plus `gain - 1` times this. `spec` must have a
 /// [parallel form](FilterSpec::has_parallel_form). Its gain does not matter.

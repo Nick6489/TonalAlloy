@@ -404,6 +404,22 @@ public static class Check {
             PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
             Until("the parallel form is undone", () => said("Drums: Parallel Form = Off") && Value(parallel) == " = Off" ? "" : null);
             Expect("the parallel form is switched on, and undone", true, log, ref failures);
+            Func<bool> hasResolution = () => Find(root, ControlType.ComboBox, "Linear phase resolution") != null;
+            Expect("in minimum phase there is no resolution", !hasResolution() && parallel.Current.IsEnabled, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
+            Until("the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            for (int i = 0; i < 40 && Stop(Focus(handle)) != "ComboBox \"Phase\""; i++) {
+                var from = Focus(handle); Key(from, 9, false);
+                Until("Tab", () => { var w = Focus(handle); return w != from && w != IntPtr.Zero ? "" : null; });
+            }
+            Key(Focus(handle), down, true);
+            Until("the plugin hears of linear phase", () => said("Drums: Phase = Linear") ? "" : null);
+            Until("the resolution appears", () => hasResolution() && !parallel.Current.IsEnabled ? "" : null);
+            Expect("the focus stays on the phase", Stop(Focus(handle)) == "ComboBox \"Phase\"", log, ref failures);
+            Expect("the resolution is " + Chosen(root, "Linear phase resolution"), Chosen(root, "Linear phase resolution") == "Medium", log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("linear phase is undone", () => said("Drums: Phase = Minimum") && !hasResolution() && parallel.Current.IsEnabled ? "" : null);
+            Expect("linear phase with its resolution, and undone", true, log, ref failures);
             ((ValuePattern)Find(root, ControlType.Slider, "Lookahead").GetCurrentPattern(ValuePattern.Pattern)).SetValue("2.5");
             Until("the plugin hears of the lookahead", () => said("Drums: Lookahead = 2.50") ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo

@@ -6,6 +6,7 @@
 //! there. If the editor closes or crashes it keeps trying, so that a new editor finds the
 //! instance again. The audio thread knows nothing of all this.
 
+use crate::engine::Timing;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::sync::Arc;
@@ -30,9 +31,9 @@ pub trait Target: Send + Sync + 'static {
     fn movement(&self, band: usize) -> f64;
     /// Passes an edit to the host.
     fn edit(&self, edit: Edit);
-    /// The latency that the settings ask for, if it is not the one the plugin runs with.
-    fn new_latency(&self) -> Option<u32>;
-    /// Gives the plugin that latency, together with the host.
+    /// The timing that the settings ask for, if it is not the one the plugin runs with.
+    fn new_timing(&self) -> Option<Timing>;
+    /// Gives the plugin that timing, together with the host.
     fn restart(&self);
 }
 
@@ -44,15 +45,15 @@ const SETTLED: Duration = Duration::from_millis(300);
 /// alone, and the plugin keeps the latency it has.
 #[derive(Default)]
 struct Restart {
-    wanted: Option<(u32, Instant)>,
+    wanted: Option<(Timing, Instant)>,
     has_asked: bool,
 }
 
 impl Restart {
     fn look(&mut self, target: &dyn Target) {
-        let wanted = target.new_latency();
-        if wanted != self.wanted.map(|(samples, _)| samples) {
-            self.wanted = wanted.map(|samples| (samples, Instant::now()));
+        let wanted = target.new_timing();
+        if wanted != self.wanted.map(|(timing, _)| timing) {
+            self.wanted = wanted.map(|timing| (timing, Instant::now()));
             self.has_asked = false;
         }
         if let Some((_, since)) = self.wanted
@@ -275,7 +276,7 @@ mod tests {
         edits: Mutex<Vec<Edit>>,
         solo: Mutex<Option<Audition>>,
         movement: Mutex<f64>,
-        new_latency: Mutex<Option<u32>>,
+        new_timing: Mutex<Option<Timing>>,
         restarts: AtomicU64,
     }
 
@@ -302,8 +303,8 @@ mod tests {
         fn edit(&self, edit: Edit) {
             self.edits.lock().unwrap().push(edit);
         }
-        fn new_latency(&self) -> Option<u32> {
-            *self.new_latency.lock().unwrap()
+        fn new_timing(&self) -> Option<Timing> {
+            *self.new_timing.lock().unwrap()
         }
         fn restart(&self) {
             self.restarts.fetch_add(1, Relaxed);
@@ -328,7 +329,10 @@ mod tests {
         let nobody = || Err(io::ErrorKind::NotFound.into());
         let _link = Link::with(plugin.clone(), nobody).unwrap();
         let asked = || plugin.restarts.load(Relaxed);
-        let set = |samples| *plugin.new_latency.lock().unwrap() = samples;
+        let set = |lookahead: Option<u32>| {
+            *plugin.new_timing.lock().unwrap() =
+                lookahead.map(|lookahead| Timing { lookahead, half: 0 });
+        };
         let start = Instant::now();
         for samples in 1..=20 {
             set(Some(samples));

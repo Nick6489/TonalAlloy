@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU16, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{
-    Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Link,
-    MAX_CHANNELS, Smoothing, Threshold,
+    Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, LinearPhase,
+    Link, MAX_CHANNELS, Smoothing, Threshold,
 };
 
 const CHUNK: usize = 256;
@@ -45,51 +45,124 @@ impl Movement {
     }
 }
 
+/// The settings that make the latency.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    /// In samples.
+    pub lookahead: u32,
+    /// Half the length of the kernels for linear phase, in samples; 0 for minimum phase.
+    pub half: u32,
+}
+
+impl Timing {
+    pub fn of(values: &Values, sample_rate: f64) -> Self {
+        let half = if values.get(params::PHASE) >= 0.5 {
+            // the same time at every sample rate, about
+            let times = match sample_rate {
+                r if r < 70_000.0 => 1,
+                r if r < 140_000.0 => 2,
+                r if r < 280_000.0 => 4,
+                _ => 8,
+            };
+            (2048 * times) << values.get(params::RESOLUTION) as u32
+        } else {
+            0
+        };
+        Self {
+            lookahead: in_samples(values.get(params::LOOKAHEAD), sample_rate),
+            half,
+        }
+    }
+
+    /// In samples.
+    pub fn latency(self) -> u32 {
+        let linear = match self.half {
+            0 => 0,
+            half => LinearPhase::latency_of(half as usize) as u32,
+        };
+        self.lookahead + linear
+    }
+
+    /// What the equalizer needs for it. This takes some milliseconds.
+    pub fn linear_phase(self, sample_rate: f64) -> Phase {
+        (self.half > 0).then(|| Box::new(LinearPhase::new(self.half as usize, sample_rate)))
+    }
+}
+
+fn in_samples(ms: f64, sample_rate: f64) -> u32 {
+    (ms / 1000.0 * sample_rate).round() as u32
+}
+
 /// The latency the host counts on while the plugin runs. It only changes together with the delay:
 /// when the host restarts the plugin, or through [`change`](Self::change). The audio thread does
 /// not use this.
 #[derive(Default)]
-pub struct Latency(Mutex<Option<(f64, u32)>>);
+pub struct Latency(Mutex<Option<(f64, Timing)>>);
 
 impl Latency {
     /// Takes note that the plugin runs, at a sample rate, or no longer does.
     pub fn set(&self, running: Option<(f64, &Engine)>) {
-        let running = running.map(|(rate, engine)| (rate, engine.equalizer.latency() as u32));
+        let running = running.map(|(rate, engine)| (rate, engine.timing));
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = running;
     }
 
     /// In samples, if the plugin runs.
     pub fn get(&self) -> Option<u32> {
         let running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        running.map(|(_, samples)| samples)
+        running.map(|(_, timing)| timing.latency())
     }
 
-    /// Takes the latency that the settings ask for, if it is another one, and returns it. The
-    /// caller brings it to the engine and to the host.
+    /// Takes the timing that the settings ask for, if it is another one. Returns the sample rate
+    /// and the timing before and after. The caller brings it to the engine and to the host.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn change(&self, values: &Values) -> Option<u32> {
+    pub fn change(&self, values: &Values) -> Option<(f64, Timing, Timing)> {
         let wanted = self.wanted(values)?;
-        if let Some((_, samples)) = &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
-            *samples = wanted;
-        }
-        Some(wanted)
+        let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (rate, timing) = running.as_mut()?;
+        Some((*rate, std::mem::replace(timing, wanted), wanted))
     }
 
     /// What the settings would make of it, if that is something else.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn wanted(&self, values: &Values) -> Option<u32> {
-        let (rate, samples) = (*self.0.lock().unwrap_or_else(PoisonError::into_inner))?;
-        Some(latency_of(values, rate)).filter(|wanted| *wanted != samples)
+    pub fn wanted(&self, values: &Values) -> Option<Timing> {
+        let (rate, timing) = (*self.0.lock().unwrap_or_else(PoisonError::into_inner))?;
+        Some(Timing::of(values, rate)).filter(|wanted| *wanted != timing)
     }
 }
 
-/// The latency in samples that these settings make.
-pub fn latency_of(values: &Values, sample_rate: f64) -> u32 {
-    in_samples(values.get(params::LOOKAHEAD), sample_rate)
-}
+type Phase = Option<Box<LinearPhase>>;
 
-fn in_samples(ms: f64, sample_rate: f64) -> u32 {
-    (ms / 1000.0 * sample_rate).round() as u32
+/// Brings a new phase to the audio thread, and the old one back, which must not be freed there.
+/// The audio thread never waits for it: if the other side is at it, it looks again at the next
+/// block.
+#[derive(Default)]
+pub struct Exchange(Mutex<(Option<Phase>, Phase)>);
+
+impl Exchange {
+    /// For the next block.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn offer(&self, new: Phase) {
+        let unused = {
+            let mut both = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            both.0.replace(new)
+        };
+        drop(unused);
+    }
+
+    /// Frees what came back.
+    pub fn collect(&self) {
+        let old = {
+            let mut both = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            both.1.take()
+        };
+        drop(old);
+    }
+
+    /// Takes back what was offered, for an engine that starts with the newest settings.
+    pub fn clear(&self) {
+        let both = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(both);
+    }
 }
 
 /// The sidechain of one block of the host. A copy, because hosts may put it anywhere in memory.
@@ -122,6 +195,8 @@ impl SideInput {
 
 pub struct Engine {
     equalizer: Equalizer<DirectForm>,
+    /// What it started with.
+    timing: Timing,
     /// Filled by the shell before each block.
     pub side: SideInput,
     values: [f64; COUNT],
@@ -133,6 +208,7 @@ pub struct Engine {
 impl Engine {
     /// `max_frames` is the longest block the host has announced.
     pub fn new(sample_rate: f64, max_frames: usize, values: &Values) -> Self {
+        let timing = Timing::of(values, sample_rate);
         let most = in_samples(param(params::LOOKAHEAD).legal(f64::INFINITY), sample_rate);
         let mut engine = Self {
             side: SideInput {
@@ -141,7 +217,9 @@ impl Engine {
                 at: 0,
             },
             equalizer: Equalizer::new(sample_rate, Smoothing::default())
-                .with_lookahead(latency_of(values, sample_rate) as usize, most as usize),
+                .with_lookahead(timing.lookahead as usize, most as usize)
+                .with_linear_phase(timing.linear_phase(sample_rate)),
+            timing,
             values: std::array::from_fn(|i| param(i).field.default),
             changed: [false; BAND_COUNT],
             soloed: None,
@@ -159,9 +237,24 @@ impl Engine {
         }
     }
 
-    /// Changes the latency while the sound goes on, for hosts that do not restart the plugin.
-    pub fn set_latency(&mut self, samples: u32) {
+    /// Changes the lookahead while the sound goes on, for hosts that do not restart the plugin.
+    pub fn set_lookahead(&mut self, samples: u32) {
         self.equalizer.set_lookahead(samples as usize);
+    }
+
+    /// The same for the phase, which goes through silence.
+    pub fn exchange_phase(&mut self, exchange: &Exchange) {
+        let Ok(mut both) = exchange.0.try_lock() else {
+            return;
+        };
+        if both.1.is_none() {
+            both.1 = self.equalizer.take_old_linear_phase();
+        }
+        if self.equalizer.can_change_phase()
+            && let Some(new) = both.0.take()
+        {
+            self.equalizer.set_linear_phase(new);
+        }
     }
 
     /// Hears something instead of the equalizer, or not.
@@ -440,12 +533,13 @@ mod tests {
         assert_eq!(place(&mut engine), Some(240));
         values.set(params::LOOKAHEAD, 10.0);
         assert_eq!(latency.get(), Some(240));
-        assert_eq!(latency.wanted(&values), Some(480));
+        assert_eq!(latency.wanted(&values).map(Timing::latency), Some(480));
         assert_eq!(place(&mut engine), Some(240));
         // or until both change together
-        assert_eq!(latency.change(&values), Some(480));
+        let (_, before, after) = latency.change(&values).unwrap();
+        assert_eq!((before.lookahead, after.lookahead), (240, 480));
         assert_eq!((latency.get(), latency.wanted(&values)), (Some(480), None));
-        engine.set_latency(480);
+        engine.set_lookahead(480);
         engine.process(&mut [&mut vec![0.0; 4800]]);
         assert_eq!(place(&mut engine), Some(480));
         assert_eq!(latency.change(&values), None);
@@ -457,6 +551,45 @@ mod tests {
         assert_eq!(place(&mut engine), Some(960));
         latency.set(None);
         assert_eq!((latency.get(), latency.wanted(&values)), (None, None));
+    }
+
+    #[test]
+    fn the_phase_changes_while_the_sound_goes_on() {
+        let values = Values::default();
+        let (latency, exchange) = (Latency::default(), Exchange::default());
+        let mut engine = Engine::new(48_000.0, 0, &values);
+        latency.set(Some((48_000.0, &engine)));
+        for (phase, resolution, samples) in [
+            (1.0, 1.0, 5632),
+            (1.0, 3.0, 22_528),
+            (0.0, 3.0, 0),
+            (1.0, 0.0, 2816),
+        ] {
+            values.set(params::PHASE, phase);
+            values.set(params::RESOLUTION, resolution);
+            let (rate, before, after) = latency.change(&values).unwrap();
+            assert!(before.half != after.half);
+            exchange.offer(after.linear_phase(rate));
+            let mut place = None;
+            // a second to change, then an impulse
+            for block in 0..220 {
+                engine.exchange_phase(&exchange);
+                let mut sound = vec![0.0; 480];
+                if block == 150 {
+                    sound[0] = 1.0;
+                }
+                engine.process(&mut [&mut sound]);
+                let found = sound.iter().position(|x| x.abs() > 0.5);
+                place = place.or(found.map(|i| block * 480 + i));
+            }
+            assert_eq!(latency.get(), Some(samples));
+            assert_eq!(place, Some(150 * 480 + samples as usize));
+            // the one before came back
+            assert_eq!(exchange.0.lock().unwrap().1.is_some(), before.half > 0);
+            exchange.collect();
+        }
+        // a restart at another sample rate takes about as long
+        assert_eq!(Timing::of(&values, 96_000.0).latency(), 2 * 2816);
     }
 
     /// From a saved state to the sound, in both sample formats.

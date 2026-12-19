@@ -7,6 +7,7 @@ use crate::band::{Band, BandState, fade_curve};
 use crate::delay::Delay;
 use crate::dynamics::{Detector, Dynamics, DynamicsState};
 use crate::filter::CHUNK;
+use crate::linear::{LinearPhase, Role};
 use crate::smooth::{Glide, Ramp, Smoothing};
 use crate::solo::{self, Audition, Solo};
 use tonal_alloy_design::{FilterSpec, GAIN_RANGE_DB, Realization, db_to_gain};
@@ -38,8 +39,17 @@ impl ChannelMode {
 #[derive(Clone, Copy, PartialEq)]
 struct Place {
     mode: ChannelMode,
-    /// Beside the other bands instead of after them.
-    is_parallel: bool,
+    form: Form,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    /// After the other bands.
+    Series,
+    /// Beside them.
+    Parallel,
+    /// In the common filter for linear phase, after all others. The band itself is off.
+    Linear,
 }
 
 struct Slot<R> {
@@ -66,6 +76,9 @@ struct Slot<R> {
 /// and side. The groups matter because left or right bands and mid or side bands do not give
 /// the same result in another order. Within a group, and on a mono signal, they run by number.
 ///
+/// In linear phase, all bands without dynamics follow after those with dynamics, as one filter.
+/// There is no parallel form then.
+///
 /// In parallel form, gentle bells and shelves come before all that. Each of them works on the
 /// input, and what they add is summed.
 ///
@@ -74,6 +87,15 @@ pub struct Equalizer<R> {
     slots: Vec<Slot<R>>,
     /// Holds back what the bands work on, but not what the detectors hear.
     lookahead: Delay,
+    linear: Option<Box<LinearPhase>>,
+    /// What comes instead of `linear` as soon as the output is silent.
+    next_linear: Option<Option<Box<LinearPhase>>>,
+    /// What it replaced, until somebody takes it away.
+    old_linear: Option<Box<LinearPhase>>,
+    /// 0 while that happens, else 1.
+    level: Ramp,
+    /// How long the output stays silent, until there is sound again.
+    silence: usize,
     /// What to hear instead.
     soloed: Option<Audition>,
     solo: Solo<R>,
@@ -97,7 +119,7 @@ impl<R: Realization> Equalizer<R> {
         let spec = FilterSpec::default();
         let place = Place {
             mode: ChannelMode::Stereo,
-            is_parallel: false,
+            form: Form::Series,
         };
         Self {
             slots: (0..BAND_COUNT)
@@ -116,6 +138,11 @@ impl<R: Realization> Equalizer<R> {
                 })
                 .collect(),
             lookahead: Delay::new(0, 0, 1.0),
+            linear: None,
+            next_linear: None,
+            old_linear: None,
+            level: Ramp::at(1.0),
+            silence: 0,
             soloed: None,
             solo: Solo::new(sample_rate, smoothing),
             gain_scale: 1.0,
@@ -143,9 +170,56 @@ impl<R: Realization> Equalizer<R> {
         self.lookahead.go(samples);
     }
 
-    /// How many samples the output comes after the input.
+    /// How many samples the output comes after the input, once every change has arrived.
     pub fn latency(&self) -> usize {
-        self.lookahead.samples()
+        let linear = self.next_linear.as_ref().unwrap_or(&self.linear);
+        self.lookahead.samples() + linear.as_ref().map_or(0, |l| l.latency())
+    }
+
+    /// Starts with the bands without dynamics in linear phase, or with minimum phase.
+    #[must_use]
+    pub fn with_linear_phase(mut self, linear: Option<Box<LinearPhase>>) -> Self {
+        self.linear = linear;
+        (0..BAND_COUNT).for_each(|index| self.move_band(index));
+        self
+    }
+
+    /// Changes to linear phase, to another length, or to minimum phase. The output fades out, is
+    /// silent until the new latency has passed, and fades in. What is no longer needed has to be
+    /// [taken away](Self::take_old_linear_phase), since freeing it is nothing for an audio thread.
+    ///
+    /// # Panics
+    /// If the last change is [not over](Self::can_change_phase).
+    pub fn set_linear_phase(&mut self, linear: Option<Box<LinearPhase>>) {
+        assert!(self.can_change_phase(), "the last change is not over");
+        self.next_linear = Some(linear);
+        self.level
+            .go_over(0.0, self.smoothing.fade * self.sample_rate);
+    }
+
+    /// Whether [`set_linear_phase`](Self::set_linear_phase) can be called.
+    pub fn can_change_phase(&self) -> bool {
+        self.next_linear.is_none() && self.old_linear.is_none()
+    }
+
+    /// What a change has replaced.
+    pub fn take_old_linear_phase(&mut self) -> Option<Box<LinearPhase>> {
+        self.old_linear.take()
+    }
+
+    /// Changes the phase now, while nothing is heard.
+    fn change_phase(&mut self) {
+        let Some(next) = self.next_linear.take() else {
+            return;
+        };
+        self.old_linear = std::mem::replace(&mut self.linear, next);
+        for index in 0..BAND_COUNT {
+            self.find_form(index);
+            let slot = &mut self.slots[index];
+            slot.settle(self.gain_scale);
+            slot.each(Band::settle);
+        }
+        self.silence = self.linear.as_ref().map_or(0, |l| l.latency());
     }
 
     /// Sets everything about one band. A band that changes channels, or goes from parallel form
@@ -175,10 +249,20 @@ impl<R: Realization> Equalizer<R> {
         }
     }
 
+    fn find_form(&mut self, index: usize) {
+        let slot = &mut self.slots[index];
+        slot.wanted.form = match &self.linear {
+            Some(_) if slot.is_dynamic() => Form::Series,
+            Some(_) => Form::Linear,
+            None if self.is_parallel && slot.spec.has_parallel_form() => Form::Parallel,
+            None => Form::Series,
+        };
+    }
+
     /// Brings a band to where it belongs, with everything asked for.
     fn move_band(&mut self, index: usize) {
+        self.find_form(index);
         let slot = &mut self.slots[index];
-        slot.wanted.is_parallel = self.is_parallel && slot.spec.has_parallel_form();
         if slot.wanted != slot.place && !slot.band.is_idle() {
             slot.each(|b| b.set_state(BandState::Off));
         } else {
@@ -194,6 +278,10 @@ impl<R: Realization> Equalizer<R> {
         let slot = &mut self.slots[index];
         slot.dynamics = dynamics;
         slot.settle_dynamics(self.gain_scale);
+        if self.linear.is_some() {
+            // only bands without dynamics are in linear phase
+            self.move_band(index);
+        }
         self.follow_solo(index);
     }
 
@@ -282,6 +370,12 @@ impl<R: Realization> Equalizer<R> {
     /// Arrives at once at everything asked for, and forgets the signal. Called before playback
     /// starts, so that the first sample is already right.
     pub fn settle(&mut self) {
+        self.change_phase();
+        self.level = Ramp::at(1.0);
+        self.silence = 0;
+        if let Some(linear) = &mut self.linear {
+            linear.settle();
+        }
         for slot in &mut self.slots {
             slot.settle(self.gain_scale);
             slot.each(Band::settle);
@@ -330,6 +424,8 @@ impl<R: Realization> Equalizer<R> {
                 .filter(|s| s.place != s.wanted)
                 .map(|s| s.band.fade_remaining())
                 .chain(self.solo.until_change())
+                .chain(self.next_linear.as_ref().map(|_| self.level.remaining()))
+                .chain((self.silence > 0).then_some(self.silence))
                 .fold(CHUNK.min(len - start), usize::min)
                 .max(1);
             let mut piece = io.each_mut().map(|c| &mut c[start..start + n]);
@@ -372,7 +468,8 @@ impl<R: Realization> Equalizer<R> {
             }
             let band = heard.filter(|h| h.band().is_some());
             run_chain(&mut self.slots, &mut piece, Which::Live, band, &mut tap);
-            if let Some(what) = heard.filter(|h| h.band().is_none()) {
+            // in linear phase this is not yet the end
+            if let Some(what) = heard.filter(|h| h.band().is_none() && self.linear.is_none()) {
                 let mut held = dry;
                 if what.needs_held() {
                     let mut held = held.each_mut().map(|c| &mut c[..n]);
@@ -388,14 +485,117 @@ impl<R: Realization> Equalizer<R> {
                     }
                 }
             }
-            let solo = self.solo.render(&dry, &tap, n);
+            let solo = match self.linear.take() {
+                None => self.solo.render(&dry, &tap, n),
+                Some(mut linear) => {
+                    let solo = self.run_linear(&mut linear, &mut dry, &mut piece, &mut tap);
+                    self.linear = Some(linear);
+                    solo
+                }
+            };
             self.finish(&dry, solo.as_ref(), &mut piece);
+            self.fade_phase(&mut piece);
             for slot in &mut self.slots {
                 if slot.place != slot.wanted && slot.band.is_idle() {
                     slot.settle(self.gain_scale);
                 }
             }
             start += n;
+        }
+    }
+
+    /// Runs the bands in linear phase after the others. `dry` becomes as late as the output, and so
+    /// does what is soloed, which is returned.
+    fn run_linear<const C: usize>(
+        &mut self,
+        linear: &mut LinearPhase,
+        dry: &mut [[f64; CHUNK]; C],
+        io: &mut [&mut [f64]; C],
+        tap: &mut [[f64; CHUNK]; 2],
+    ) -> Option<[[f64; CHUNK]; C]> {
+        let n = io[0].len();
+        for (index, slot) in self.slots.iter().enumerate() {
+            let is_here = slot.place.form == Form::Linear && slot.state == BandState::On;
+            let setting = is_here.then(|| (slot.scaled(self.gain_scale), slot.place.mode));
+            linear.ask(index, setting);
+        }
+        let heard = self.solo.heard();
+        let role = heard.and_then(|heard| match heard {
+            Audition::Band(band) | Audition::BandStatic(band)
+                if self.slots[band].place.form == Form::Linear =>
+            {
+                Some(Role::Delta(band))
+            }
+            Audition::AllDynamics | Audition::AllStatic => Some(Role::All),
+            _ => None,
+        });
+        linear.prepare_aside(role);
+        let mut aside = *dry;
+        match role {
+            Some(Role::Delta(_)) => {
+                for (aside, io) in aside.iter_mut().zip(&*io) {
+                    aside[..n].copy_from_slice(io);
+                }
+            }
+            Some(Role::All) => {
+                let mut held = aside.each_mut().map(|c| &mut c[..n]);
+                let mut unused = [[0.0; CHUNK]; 2];
+                run_chain(&mut self.slots, &mut held, Which::Held, None, &mut unused);
+            }
+            None => {}
+        }
+        linear.run_main(io);
+        if role.is_some() {
+            linear.run_aside(&mut aside.each_mut().map(|c| &mut c[..n]));
+        }
+        let early = *dry;
+        linear.dry.run(&mut dry.each_mut().map(|c| &mut c[..n]));
+        let is_late = role.is_some() || heard == Some(Audition::All);
+        if is_late {
+            for c in 0..C {
+                for i in 0..n {
+                    tap[c][i] = match heard {
+                        Some(Audition::All) => io[c][i] - dry[c][i],
+                        Some(Audition::AllDynamics) => io[c][i] - aside[c][i],
+                        Some(Audition::AllStatic) => aside[c][i] - dry[c][i],
+                        _ => aside[c][i],
+                    };
+                }
+            }
+        }
+        let solo = self.solo.render(&early, tap, n);
+        // this delay always runs, so that nothing old is left in it
+        let mut delayed = solo.filter(|_| !is_late).unwrap_or([[0.0; CHUNK]; C]);
+        linear
+            .solo
+            .run(&mut delayed.each_mut().map(|c| &mut c[..n]));
+        solo.map(|late| {
+            if is_late {
+                for (to, from) in delayed.iter_mut().zip(&late) {
+                    to.iter_mut().zip(from).for_each(|(t, f)| *t += f);
+                }
+            }
+            delayed
+        })
+    }
+
+    /// Fades the output out and in around a change of the phase, and makes that change.
+    fn fade_phase(&mut self, io: &mut [&mut [f64]]) {
+        if self.level.remaining() == 0 && self.level.target() == 1.0 {
+            return;
+        }
+        let n = io[0].len();
+        for i in 0..n {
+            let k = fade_curve(self.level.next());
+            io.iter_mut().for_each(|c| c[i] *= k);
+        }
+        self.silence = self.silence.saturating_sub(n);
+        if self.level.remaining() == 0 && self.level.target() == 0.0 {
+            self.change_phase();
+            if self.silence == 0 {
+                let fade = self.smoothing.fade * self.sample_rate;
+                self.level.go_over(1.0, fade);
+            }
         }
     }
 
@@ -454,7 +654,7 @@ fn run_chain<R: Realization>(
 ) {
     if slots
         .iter()
-        .any(|s| s.place.is_parallel && !s.band.is_idle())
+        .any(|s| s.place.form == Form::Parallel && !s.band.is_idle())
     {
         let mut input = [[0.0; CHUNK]; 2];
         for (input, io) in input.iter_mut().zip(&*io) {
@@ -485,7 +685,8 @@ fn run_groups<R: Realization>(
         let mut is_mid_side = false;
         for (index, slot) in slots.iter_mut().enumerate() {
             let is_here = outputs == 1 || slot.place.mode == mode;
-            if !is_here || slot.place.is_parallel != input.is_some() || slot.band.is_idle() {
+            let is_parallel = slot.place.form == Form::Parallel;
+            if !is_here || is_parallel != input.is_some() || slot.band.is_idle() {
                 continue;
             }
             if matches!(mode, ChannelMode::Mid | ChannelMode::Side)
@@ -680,7 +881,7 @@ impl<R: Realization> Slot<R> {
             let mut all = static_.each_mut().map(|c| &mut c[..n]);
             self.held.process_at(&mut all[..io.len()], held);
         }
-        if self.place.is_parallel {
+        if self.place.form == Form::Parallel {
             // its output is already what it adds
             before = [[0.0; CHUNK]; 2];
         }
@@ -719,9 +920,13 @@ impl<R: Realization> Slot<R> {
     /// Brings the band to everything asked for. It is idle or already in the right place.
     fn settle(&mut self, scale: f64) {
         self.place = self.wanted;
-        let (spec, state, is_parallel) = (self.scaled(scale), self.state, self.place.is_parallel);
+        let (spec, form) = (self.scaled(scale), self.place.form);
+        let state = match form {
+            Form::Linear => BandState::Off,
+            _ => self.state,
+        };
         self.each(|b| {
-            b.set_parallel(is_parallel);
+            b.set_parallel(form == Form::Parallel);
             b.set_spec(spec);
             b.set_state(state);
         });

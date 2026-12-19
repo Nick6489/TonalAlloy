@@ -297,7 +297,15 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
         2 => values[PARALLEL] = 1.0,
         3 => notes.push(phase_note("matched")),
         4 => notes.push(phase_note("mixed")),
-        5 => notes.push(phase_note("zero")),
+        5 => {
+            // its window is as long as our kernels at the middle setting, which is the default
+            values[PHASE] = 1.0;
+            notes.push(
+                "The phase mode is \"zero phase\" there. Here it is linear phase, also \
+                 for low frequencies."
+                    .into(),
+            );
+        }
         // minimum phase and state variable sound the same
         _ => {}
     }
@@ -662,6 +670,16 @@ mod tests {
             assert_eq!(text.contains("Parallel Form"), is_parallel == 1.0);
             assert_eq!(apply(&read(&text).unwrap()), values);
         }
+    }
+
+    #[test]
+    fn zero_phase_becomes_linear() {
+        let settings = [("total_filter_structure", json!("5.0"))];
+        let values = apply(&read(&zl("Para", &settings)).unwrap());
+        assert_eq!((values[PHASE], values[RESOLUTION]), (1.0, 1.0));
+        let text = write(&values);
+        assert!(text.contains("\"Phase\": \"Linear\"") && !text.contains("Resolution"));
+        assert_eq!(apply(&read(&text).unwrap()), values);
     }
 
     #[test]

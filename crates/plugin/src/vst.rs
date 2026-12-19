@@ -8,7 +8,7 @@
 //! this file rely on.
 #![allow(non_snake_case, clippy::undocumented_unsafe_blocks)]
 
-use crate::engine::{Engine, Latency, Movement, Solo, latency_of};
+use crate::engine::{Engine, Exchange, Latency, Movement, Solo, Timing};
 use crate::params::{BYPASS, COUNT, Param, Values, index_of, param};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
@@ -44,9 +44,11 @@ struct Shared {
     solo: Solo,
     movement: Movement,
     latency: Latency,
-    /// The same for the audio thread. REAPER 7.86 asks for a new latency, but does not restart the
-    /// plugin for it as other hosts do, so the delay has to change while the sound goes on.
-    delay: AtomicU32,
+    /// The lookahead and the phase for the audio thread. REAPER 7.86 asks for a new latency, but
+    /// does not restart the plugin for it as other hosts do, so both have to change while the sound
+    /// goes on.
+    lookahead: AtomicU32,
+    phase: Exchange,
     /// Whether the latency is to be changed.
     #[cfg(windows)]
     wants_restart: AtomicBool,
@@ -220,8 +222,9 @@ impl IComponentTrait for Component {
         });
         let running = engine.as_ref().map(|e| (self.sample_rate.get(), e));
         self.shared.latency.set(running);
-        let delay = self.shared.latency.get().unwrap_or(0);
-        self.shared.delay.store(delay, Relaxed);
+        let timing = Timing::of(&self.shared.values, self.sample_rate.get());
+        self.shared.lookahead.store(timing.lookahead, Relaxed);
+        self.shared.phase.clear();
         self.shared.is_active.store(active != 0, Relaxed);
         #[cfg(windows)]
         if active != 0 {
@@ -308,7 +311,7 @@ impl IAudioProcessorTrait for Component {
     unsafe fn getLatencySamples(&self) -> uint32 {
         let shared = &self.shared;
         // before the start, what it will be
-        let next = || latency_of(&shared.values, self.sample_rate.get());
+        let next = || Timing::of(&shared.values, self.sample_rate.get()).latency();
         shared.latency.get().unwrap_or_else(next)
     }
 
@@ -336,7 +339,8 @@ impl IAudioProcessorTrait for Component {
         self.shared.blocks.fetch_add(1, Relaxed);
         engine.follow(&self.shared.values);
         engine.solo(self.shared.solo.get());
-        engine.set_latency(self.shared.delay.load(Relaxed));
+        engine.set_lookahead(self.shared.lookahead.load(Relaxed));
+        engine.exchange_phase(&self.shared.phase);
         unsafe {
             if data.symbolicSampleSize == SymbolicSampleSizes_::kSample64 as int32 {
                 listen(engine, data, |bus| bus.__field0.channelBuffers64);
@@ -782,7 +786,9 @@ mod view {
             self.wake();
         }
 
-        fn new_latency(&self) -> Option<u32> {
+        fn new_timing(&self) -> Option<Timing> {
+            // this comes round all the time, which the audio thread's leftovers need, too
+            self.phase.collect();
             self.latency.wanted(&self.values)
         }
 
@@ -856,9 +862,12 @@ mod view {
             let handler = self.handler.borrow().clone();
             if shared.wants_restart.swap(false, Relaxed)
                 && let Some(handler) = handler
-                && let Some(samples) = shared.latency.change(&shared.values)
+                && let Some((rate, before, after)) = shared.latency.change(&shared.values)
             {
-                shared.delay.store(samples, Relaxed);
+                shared.lookahead.store(after.lookahead, Relaxed);
+                if before.half != after.half {
+                    shared.phase.offer(after.linear_phase(rate));
+                }
                 unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as int32) };
             }
         }

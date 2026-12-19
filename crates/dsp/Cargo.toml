@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+realfft = "3.5.0"
 tonal-alloy-design.workspace = true
 
 [lints]

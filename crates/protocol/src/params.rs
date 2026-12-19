@@ -39,13 +39,20 @@ const fn field(name: &'static str, unit: &'static str, range: Range, default: f6
 const OFF_ON: Range = Range::Choice(&["Off", "On"]);
 
 /// The position in this list is the identifier. Only ever add at the end.
-static GLOBAL: [Field; 6] = [
+static GLOBAL: [Field; 8] = [
     field("Bypass", "", OFF_ON, 0.0),
     field("Output Gain", "dB", Range::Linear(-30.0, 30.0), 0.0),
     field("Gain Scale", "%", Range::Linear(-100.0, 200.0), 100.0),
     field("Invert Polarity", "", OFF_ON, 0.0),
     field("Parallel Form", "", OFF_ON, 0.0),
     field("Lookahead", "ms", Range::Shifted(0.0, 20.0, 2.0), 0.0),
+    field("Phase", "", Range::Choice(&["Minimum", "Linear"]), 0.0),
+    field(
+        "Linear Phase Resolution",
+        "",
+        Range::Choice(&["Low", "Medium", "High", "Very High"]),
+        1.0,
+    ),
 ];
 pub const BYPASS: usize = 0;
 pub const OUTPUT_GAIN: usize = 1;
@@ -53,6 +60,8 @@ pub const GAIN_SCALE: usize = 2;
 pub const INVERT: usize = 3;
 pub const PARALLEL: usize = 4;
 pub const LOOKAHEAD: usize = 5;
+pub const PHASE: usize = 6;
+pub const RESOLUTION: usize = 7;
 
 /// How many parameters a band has.
 pub const FIELDS: usize = 29;
@@ -259,10 +268,9 @@ impl Param {
             .map_or(String::new(), |b| format!("Band {}", b + 1))
     }
 
-    /// Whether a host may change it during playback. The lookahead sets the latency, which is
-    /// fixed while the plugin runs.
+    /// Whether a host may change it during playback. What sets the latency is not for that.
     pub fn is_automatable(&self) -> bool {
-        self.index != LOOKAHEAD
+        ![LOOKAHEAD, PHASE, RESOLUTION].contains(&self.index)
     }
 
     /// The number of steps between choices; 0 for a continuous parameter.
@@ -457,6 +465,8 @@ mod tests {
             (3, "Invert Polarity", "Off", "On"),
             (4, "Parallel Form", "Off", "On"),
             (5, "Lookahead", "0.00", "20.00"),
+            (6, "Phase", "Minimum", "Linear"),
+            (7, "Linear Phase Resolution", "Low", "Very High"),
             (64, "Band 1 State", "Off", "On"),
             (65, "Band 1 Type", "Bell", "Flat Gain"),
             (66, "Band 1 Slope", "6 dB/oct", "96 dB/oct"),
@@ -498,7 +508,7 @@ mod tests {
         for i in 0..COUNT {
             assert_eq!(index_of(param(i).id()), Some(i));
         }
-        for id in [6, 63, 64 + 29, 25 * 64, u32::MAX] {
+        for id in [8, 63, 64 + 29, 25 * 64, u32::MAX] {
             assert_eq!(index_of(id), None);
         }
     }
