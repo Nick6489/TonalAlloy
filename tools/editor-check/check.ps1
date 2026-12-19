@@ -120,6 +120,16 @@ public static class Check {
     [DllImport("user32")] static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
     static long Selection(IntPtr edit) { return SendMessage(edit, 0xB0, IntPtr.Zero, IntPtr.Zero).ToInt64(); }
 
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr a, StringBuilder text);
+
+    // the entry that a box shows. UI Automation does not tell for these
+    static string Chosen(AutomationElement root, string name) {
+        var box = (IntPtr)Find(root, ControlType.ComboBox, name).Current.NativeWindowHandle;
+        var text = new StringBuilder(200);
+        SendMessage(box, 0x148, SendMessage(box, 0x147, IntPtr.Zero, IntPtr.Zero), text);
+        return text.ToString();
+    }
+
     static string Stop(IntPtr w) {
         var c = AutomationElement.FromHandle(w).Current;
         return c.ControlType.ProgrammaticName.Replace("ControlType.", "") + " \"" + c.Name + "\"";
@@ -330,14 +340,14 @@ public static class Check {
             // from a slider, since the list never rewrites the row that has the focus
             Until("the slider has the focus", () => Stop(Focus(handle)) == "Slider \"Frequency\"" ? "" : null);
             const int f6 = 0x75;
-            Func<string, ToggleState, bool> shows = (row, box) => Rows(root)[1].EndsWith("soloed") == (row == "2") && Rows(root)[0].EndsWith("soloed") == (row == "1")
-                && ((TogglePattern)Find(root, ControlType.CheckBox, "Solo band").GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState == box;
+            Func<string, string, bool> shows = (row, box) => Rows(root)[1].EndsWith("soloed") == (row == "2") && Rows(root)[0].EndsWith("soloed") == (row == "1")
+                && Chosen(root, "Solo") == box;
             Func<string> last = () => { lock (edits) return edits.FindLast(x => x.Contains("solo")); };
-            KeyWith(handle, f6, false, false, "F6 solos", () => last() == "Drums: solo of band 2" && shows("2", ToggleState.On));
+            KeyWith(handle, f6, false, false, "F6 solos", () => last() == "Drums: solo Range(1)" && shows("2", "Range of the band"));
             PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Previous Band
-            Until("the box is for the selected band", () => shows("2", ToggleState.Off) ? "" : null);
-            KeyWith(handle, f6, false, false, "F6 moves the solo", () => last() == "Drums: solo of band 1" && shows("1", ToggleState.On));
-            KeyWith(handle, f6, false, false, "F6 ends the solo", () => last() == "Drums: no solo" && shows("", ToggleState.Off));
+            Until("the box is for the selected band", () => shows("2", "Off") ? "" : null);
+            KeyWith(handle, f6, false, false, "F6 moves the solo", () => last() == "Drums: solo Range(0)" && shows("1", "Range of the band"));
+            KeyWith(handle, f6, false, false, "F6 ends the solo", () => last() == "Drums: no solo" && shows("", "Off"));
             Expect("F6 solos a band, moves to another and ends", true, log, ref failures);
             PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
 
@@ -351,6 +361,27 @@ public static class Check {
             var dynamicStops = TabStops(handle);
             Expect("Tab reaches the dynamics: " + string.Join(", ", dynamicStops), dynamicStops.Contains("Slider \"Attack\"")
                 && dynamicStops.Contains("ComboBox \"Detector channels\"") && !dynamicStops.Exists(x => x.StartsWith("Pane")), log, ref failures);
+            Until("the movement of the gain is shown", () => Find(root, ControlType.Text, "Gain moves by -3.2 dB"));
+            foreach (var k in new[] { new { shift = true, ctrl = false, what = "Detector(1)" }, new { shift = false, ctrl = true, what = "Band(1)" },
+                                      new { shift = true, ctrl = true, what = "BandDynamics(1)" } })
+                KeyWith(handle, f6, k.shift, k.ctrl, "F6 with modifiers solos " + k.what, () => last() == "Drums: solo " + k.what);
+            // those with Alt by their menu items: a message cannot hold Alt down
+            var whats = new[] { "BandStatic(1)", "All", "AllDynamics", "AllStatic" };
+            for (int i = 0; i < 4; i++) {
+                PostMessage(handle, 0x111, (IntPtr)(6120 + i), IntPtr.Zero);
+                Until("the menu solos " + whats[i], () => last() == "Drums: solo " + whats[i] ? "" : null);
+            }
+            Until("the box says what is soloed", () => Chosen(root, "Solo") == "Delta of the equalizer without dynamics" ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6123, IntPtr.Zero);
+            Until("the same item again ends it", () => last() == "Drums: no solo" ? "" : null);
+            Expect("eight kinds of solo, and the movement of the gain", true, log, ref failures);
+            KeyWith(handle, f6, true, true, "delta of the dynamics", () => last() == "Drums: solo BandDynamics(1)");
+            PostMessage(handle, 0x111, (IntPtr)dynamics, IntPtr.Zero);
+            Until("without dynamics their delta ends", () => last() == "Drums: no solo" ? "" : null);
+            KeyWith(handle, f6, true, false, "no detector to hear", () => !has("Target gain"));
+            Expect("a band that is not dynamic has no detector to hear", last() == "Drums: no solo", log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)dynamics, IntPtr.Zero);
+            Until("dynamics again", () => has("Target gain") ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Previous Band: a high pass
             Until("a high pass has no dynamics", () => !has("Target gain") ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
@@ -429,7 +460,7 @@ public static class Check {
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
             Press(handle, "Add band");
             Until("the button adds a band", () => Rows(root).Count == 3 ? "" : null);
-            KeyWith(handle, f6, false, false, "solo of the new band", () => last() == "Drums: solo of band 3");
+            KeyWith(handle, f6, false, false, "solo of the new band", () => last() == "Drums: solo Range(2)");
             for (int left = 2; left >= 0; left--) {
                 Press(handle, "Delete band");
                 Until("the button deletes a band", () => Rows(root).Count == left ? "" : null);

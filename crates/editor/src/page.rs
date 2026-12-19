@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use tonal_alloy_design::FilterSpec;
+use tonal_alloy_dsp::Audition;
 use tonal_alloy_preset as preset;
 use tonal_alloy_protocol::params::*;
 use tonal_alloy_protocol::{Edit, Message, Track};
@@ -32,7 +33,8 @@ pub enum Command {
     Duplicate,
     Delete,
     Bypass,
-    Solo,
+    /// By its place in [`model::SOLOS`].
+    Solo(usize),
     Invert,
     Reset,
     SplitLeftRight,
@@ -41,11 +43,12 @@ pub enum Command {
     Previous,
     Next,
     Dynamics,
+    SpeakMovement,
 }
 
 impl Command {
     /// Every command with its menu item and help.
-    pub const ALL: [(Self, &str, &str); 17] = [
+    pub const ALL: [(Self, &str, &str); 25] = [
         (Self::Undo, "&Undo\tCtrl+Z", "Take back the last change"),
         (
             Self::Redo,
@@ -75,8 +78,8 @@ impl Command {
             "Silence the band, or let it be heard again",
         ),
         (
-            Self::Solo,
-            "S&olo\tF6",
+            Self::Solo(1),
+            "&Range of the Band\tF6",
             "Hear only the part of the sound that the band works on",
         ),
         (
@@ -119,6 +122,46 @@ impl Command {
             "D&ynamics\tCtrl+T",
             "Let the gain of the band follow the level of the sound, or not",
         ),
+        (
+            Self::Solo(2),
+            "&Detector\tShift+F6",
+            "Hear what the detector of the band hears",
+        ),
+        (
+            Self::Solo(3),
+            "De&lta of the Band\tCtrl+F6",
+            "Hear only what the band changes",
+        ),
+        (
+            Self::Solo(4),
+            "Delta of Its D&ynamics\tCtrl+Shift+F6",
+            "Hear only what the dynamics of the band do",
+        ),
+        (
+            Self::Solo(5),
+            "Delta &Without Dynamics\tCtrl+Alt+F6",
+            "Hear only what the band would do if its gain did not move",
+        ),
+        (
+            Self::Solo(6),
+            "Delta of the &Equalizer\tAlt+F6",
+            "Hear only what all bands together change",
+        ),
+        (
+            Self::Solo(7),
+            "Delta of &All Dynamics\tAlt+Shift+F6",
+            "Hear only what the dynamics of all bands do",
+        ),
+        (
+            Self::Solo(8),
+            "Delta of the Equalizer Without Dyna&mics\tCtrl+Alt+Shift+F6",
+            "Hear only what all bands would do if no gain moved",
+        ),
+        (
+            Self::SpeakMovement,
+            "&Speak Gain Movement\tF7",
+            "Say how far the dynamics move the gain of the band",
+        ),
     ];
 }
 
@@ -154,7 +197,9 @@ pub struct Page {
     /// Which settings of the dynamics are shown.
     shown: RefCell<Vec<usize>>,
     bypass: CheckBox,
-    solo: CheckBox,
+    solo: Choice,
+    /// How far the dynamics move the gain, for the eye.
+    moved_label: StaticText,
     /// Settings of the whole equalizer, by index.
     output: [(usize, ExactSlider); 2],
     switches: [(usize, CheckBox); 2],
@@ -396,8 +441,16 @@ impl Page {
         let dynamics = choice(&form, "Dyna&mics", DYNAMICS);
         let mut choices = vec![kind, slope, channels, dynamics];
         let mut labels = Vec::new();
+        let moved_label = StaticText::builder(&panel)
+            .with_label(&movement_text(0.0))
+            .build();
+        moved_label.show(false);
         let columns = DYNAMIC_ROWS.map(|fields| {
             let form = Form::new(panel);
+            if fields[0] == TARGET_GAIN {
+                let sides = SizerFlag::Expand | SizerFlag::Left | SizerFlag::Top;
+                form.sizer().add(&moved_label, 0, sides, 8);
+            }
             for field in fields.into_iter().filter(|f| *f != 0) {
                 let index = of_band(0, field);
                 if matches!(param(index).field.range, Range::Choice(_)) {
@@ -415,7 +468,9 @@ impl Page {
             form.sizer()
         });
         let bypass = form.check_box("B&ypass band");
-        let solo = form.check_box("S&olo band");
+        let solo = form.labeled_above("S&olo", false, |p| Choice::builder(p).build());
+        model::SOLOS.iter().for_each(|name| solo.append(name));
+        solo.set_accessibility_label("Solo");
         let right = form;
 
         let form = Form::new(panel);
@@ -465,6 +520,7 @@ impl Page {
             shown: RefCell::default(),
             bypass,
             solo,
+            moved_label,
             output,
             switches: [(INVERT, invert), (BYPASS, bypass_all)],
             held: RefCell::default(),
@@ -554,7 +610,13 @@ impl Page {
         let (on, bypass) = (page.clone(), self.bypass);
         bypass.on_toggled(move |_| on(&|p| p.set_bypassed(bypass.is_checked())));
         let (on, solo) = (page.clone(), self.solo);
-        solo.on_toggled(move |_| on(&|p| p.set_solo(p.selected().filter(|_| solo.is_checked()))));
+        solo.on_selection_changed(move |_| {
+            on(&|p| {
+                if let Some(place) = solo.get_selection() {
+                    p.choose_solo(place as usize);
+                }
+            });
+        });
         for &(index, control) in &self.switches {
             let on = page.clone();
             control.on_toggled(move |_| {
@@ -659,10 +721,71 @@ impl Page {
         let _ = self.edits.borrow().send(Message::Edit(edit));
     }
 
-    fn set_solo(&self, band: Option<usize>) {
-        self.model.borrow_mut().solo = band;
-        let _ = self.edits.borrow().send(Message::Solo(band));
+    fn set_solo(&self, what: Option<Audition>) {
+        self.model.borrow_mut().solo = what;
+        let _ = self.edits.borrow().send(Message::Solo(what));
         self.show_all(false);
+    }
+
+    /// Solos what stands at a place in the window, if the selected band has it.
+    fn choose_solo(&self, place: usize) {
+        let what = model::solo_at(place, self.selected().unwrap_or(0));
+        let is_for_band = what.is_some_and(|w| w.band().is_some());
+        if is_for_band && self.selected().is_none() {
+            say("No band selected");
+            return self.show_band(false);
+        }
+        let problem = what.and_then(|w| self.model.borrow().problem_with(w));
+        if let Some(problem) = problem {
+            say(problem);
+            // back to what is heard
+            return self.show_band(false);
+        }
+        self.set_solo(what);
+    }
+
+    /// A key for a solo: the first time it begins, the second time it ends.
+    fn toggle_solo(&self, place: usize) {
+        let now = self.model.borrow().solo;
+        let what = model::solo_at(place, self.selected().unwrap_or(0));
+        if what.is_some() && what == now {
+            self.set_solo(None);
+            // the words of OSARA
+            return say("Unsoloed");
+        }
+        self.choose_solo(place);
+        let model = self.model.borrow();
+        if model.solo != what {
+            return;
+        }
+        let Some(what) = what else { return };
+        let band = what.band().map(|b| model.band(b));
+        let is_held = band.is_some_and(|b| b[STATE] == BYPASSED);
+        let is_range = matches!(what, Audition::Range(_) | Audition::Detector(_));
+        let but = if model.values[BYPASS] >= 0.5 {
+            ", but the equalizer is bypassed"
+        } else if is_held && !is_range {
+            ", but the band is bypassed"
+        } else {
+            ""
+        };
+        let text = format!("Soloed {}", model::solo_name(what));
+        say(&format!("{}{but}", text.trim_end()));
+    }
+
+    pub fn receive_movement(&self, moved: &[(u32, f64)]) {
+        let now = Instant::now();
+        self.model.borrow_mut().receive_movement(moved, now);
+        self.show_movement();
+    }
+
+    fn show_movement(&self) {
+        let Some(band) = self.selected() else { return };
+        let (current, _) = self.model.borrow().movement(band, Instant::now());
+        let text = movement_text(current);
+        if self.moved_label.get_label() != text {
+            self.moved_label.set_label(&text);
+        }
     }
 
     /// One whole change, with undo.
@@ -783,7 +906,10 @@ impl Page {
     fn show_all(&self, moves: bool) {
         let is_gone = {
             let model = self.model.borrow();
-            model.solo.is_some_and(|b| !model.bands().contains(&b))
+            model.solo.is_some_and(|what| {
+                let is_there = |b| model.bands().contains(&b);
+                !what.band().is_none_or(is_there) || model.problem_with(what).is_some()
+            })
         };
         if is_gone {
             return self.set_solo(None);
@@ -839,11 +965,13 @@ impl Page {
             enable(slider, band.is_some() && is_used);
         }
         self.show_dynamics(band.is_some().then_some(&values));
+        self.show_movement();
         show_check(&self.bypass, values[STATE] == BYPASSED);
         enable(&self.bypass, band.is_some());
-        let is_soloed = band.is_some() && self.model.borrow().solo == band;
-        show_check(&self.solo, is_soloed);
-        enable(&self.solo, band.is_some());
+        let place = model::solo_place(self.model.borrow().solo, band) as u32;
+        if self.solo.get_selection() != Some(place) {
+            self.solo.set_selection(place);
+        }
         enable(&self.delete, band.is_some());
     }
 
@@ -869,6 +997,7 @@ impl Page {
         for (field, control) in &self.sliders {
             control.show(is_shown(field));
         }
+        self.moved_label.show(is_shown(&TARGET_GAIN));
         self.shown.replace(wanted);
         self.panel.layout();
         if lost {
@@ -881,7 +1010,7 @@ impl Page {
         for (i, (command, label, help)) in Command::ALL.iter().enumerate() {
             let is_for_band = !matches!(
                 command,
-                Command::GoToList | Command::Previous | Command::Next
+                Command::GoToList | Command::Previous | Command::Next | Command::SpeakMovement
             );
             if is_for_band {
                 menu = menu.append_item(id_of_command(i), label, help);
@@ -903,6 +1032,7 @@ impl Page {
                 };
             }
             Command::GoToList => return self.focus(),
+            Command::Solo(place) => return self.toggle_solo(place),
             _ => {}
         }
         let Some(band) = self.selected() else {
@@ -926,16 +1056,12 @@ impl Page {
                 self.set_bypassed(is_bypassed);
                 say(if is_bypassed { "Bypassed" } else { "On" });
             }
-            Command::Solo => {
-                let is_soloed = self.model.borrow().solo == Some(band);
-                self.set_solo((!is_soloed).then_some(band));
-                let is_silent = self.model.borrow().values[BYPASS] >= 0.5;
-                // the words of OSARA
-                say(match (is_soloed, is_silent) {
-                    (true, _) => "Unsoloed",
-                    (false, false) => "Soloed",
-                    (false, true) => "Soloed, but the equalizer is bypassed",
-                });
+            Command::SpeakMovement => {
+                if !uses_dynamic(&values, TARGET_GAIN) {
+                    return say("This band is not dynamic");
+                }
+                let (now, farthest) = self.model.borrow().movement(band, Instant::now());
+                say(&spoken_movement(now, farthest));
             }
             Command::Invert => {
                 if !uses(values[TYPE], values[SLOPE]).gain {
@@ -1066,6 +1192,33 @@ fn show_slider(slider: &ExactSlider, value: f64, moves: bool) {
     }
 }
 
+fn movement_text(db: f64) -> String {
+    format!("Gain moves by {} dB", signed(db))
+}
+
+/// Where the gain is now, and how far it went in the last seconds if that was farther.
+fn spoken_movement(now: f64, farthest: f64) -> String {
+    if now.abs() < 0.05 && farthest.abs() < 0.05 {
+        return "The gain is not moving".into();
+    }
+    let text = format!("{} dB", signed(now));
+    if (farthest - now).abs() < 0.1 {
+        text
+    } else {
+        format!("{text}, up to {} dB", signed(farthest))
+    }
+}
+
+/// With a sign in front, since it is a change.
+fn signed(db: f64) -> String {
+    let text = model::short(db, 1);
+    if text.starts_with('-') || text == "0" {
+        text
+    } else {
+        format!("+{text}")
+    }
+}
+
 fn show_check(control: &CheckBox, is_checked: bool) {
     if control.is_checked() != is_checked {
         control.set_value(is_checked);
@@ -1075,5 +1228,31 @@ fn show_check(control: &CheckBox, is_checked: bool) {
 fn enable(control: &dyn WxWidget, enabled: bool) {
     if control.is_enabled() != enabled {
         control.enable(enabled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn movement_is_said_in_few_words() {
+        for (now, farthest, text) in [
+            (0.0, 0.0, "The gain is not moving"),
+            (-3.24, -3.24, "-3.2 dB"),
+            (-1.0, -6.5, "-1 dB, up to -6.5 dB"),
+            (0.0, 4.0, "0 dB, up to +4 dB"),
+        ] {
+            assert_eq!(spoken_movement(now, farthest), text);
+        }
+    }
+
+    /// Two commands on one key would hide one of them.
+    #[test]
+    fn every_key_does_one_thing() {
+        let keys = Command::ALL.map(|(_, label, _)| label.split('\t').nth(1).unwrap_or_default());
+        for (i, key) in keys.iter().enumerate() {
+            assert!(!key.is_empty() && !keys[..i].contains(key), "{key}");
+        }
     }
 }

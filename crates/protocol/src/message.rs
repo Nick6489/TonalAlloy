@@ -7,8 +7,10 @@
 //! The frame, [`Message::Hello`], [`Message::Welcome`] and [`Message::Alive`] never change, so that two programs of
 //! different versions can always tell each other that they do not match.
 
+use tonal_alloy_dsp::Audition;
+
 /// The version of everything after the welcome. Both sides must have the same.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// The longest frame anybody sends. Anything longer is not one of ours.
 const MAX_FRAME: usize = 1 << 16;
@@ -65,9 +67,12 @@ pub enum Message {
     Values(Vec<(u32, f64)>),
     /// From the editor.
     Edit(Edit),
-    /// From the editor: the band to hear alone, counted from 0. No parameter, so that it is
+    /// From the editor: what to hear instead of the equalizer. No parameter, so that it is
     /// neither saved nor automated. It ends with the connection.
-    Solo(Option<usize>),
+    Solo(Option<Audition>),
+    /// From the plugin: bands, counted from 0, and how far their dynamics move their gain at the
+    /// moment, in dB. Only those that have changed.
+    Movement(Vec<(u32, f64)>),
     /// From either side after a silence. Means nothing, and is never passed on.
     Alive,
 }
@@ -92,18 +97,21 @@ impl Message {
                 out.extend(track.number.to_le_bytes());
                 write_text(out, &track.name);
             }
-            Self::Values(values) => {
-                out.push(3);
+            Self::Values(values) | Self::Movement(values) => {
+                out.push(if matches!(self, Self::Values(_)) {
+                    3
+                } else {
+                    9
+                });
                 for (id, value) in values {
                     out.extend(id.to_le_bytes());
                     out.extend(value.to_le_bytes());
                 }
             }
             Self::Alive => out.push(7),
-            Self::Solo(band) => {
+            Self::Solo(what) => {
                 out.push(8);
-                let number = band.map_or(0, |b| b as u32 + 1);
-                out.extend(number.to_le_bytes());
+                out.extend(what.map_or(0, Audition::code).to_le_bytes());
             }
             Self::Edit(edit) => {
                 let (kind, id, value) = match *edit {
@@ -153,13 +161,17 @@ impl Message {
                 number: u32::from_le_bytes(take(rest)?),
                 name: take_text(rest)?,
             }),
-            3 => {
+            3 | 9 => {
                 let mut values = Vec::with_capacity(rest.len() / 12);
                 while !rest.is_empty() {
                     let id = u32::from_le_bytes(take(rest)?);
                     values.push((id, f64::from_le_bytes(take(rest)?)));
                 }
-                Self::Values(values)
+                if *kind == 3 {
+                    Self::Values(values)
+                } else {
+                    Self::Movement(values)
+                }
             }
             4..=6 => {
                 let id = u32::from_le_bytes(take(rest)?);
@@ -171,7 +183,7 @@ impl Message {
                 })
             }
             7 => Self::Alive,
-            8 => Self::Solo((u32::from_le_bytes(take(rest)?) as usize).checked_sub(1)),
+            8 => Self::Solo(Audition::from_code(u16::from_le_bytes(take(rest)?))),
             _ => return None,
         };
         rest.is_empty().then_some(message)
@@ -226,7 +238,9 @@ mod tests {
                 value: -6.25,
             }),
             Message::Edit(Edit::End { id: 69 }),
-            Message::Solo(Some(23)),
+            Message::Solo(Some(Audition::BandDynamics(23))),
+            Message::Solo(Some(Audition::AllStatic)),
+            Message::Movement(vec![(3, -2.5)]),
             Message::Solo(None),
             Message::Alive,
         ]

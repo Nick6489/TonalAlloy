@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What a soloed band lets through follows Controller::updateSoloFilter of ZL Equalizer 2 at
 // abc6de9d (Copyright (C) 2026 zsliu98, AGPL-3.0). The transitions are our own.
-//! Solo: hearing only the part of the input that one band works on.
+//! Solo: hearing only the part of the input that one band works on, what its detector hears, or
+//! only what a band or the whole equalizer changes.
 
 use crate::band::{Band, BandState, fade_curve};
 use crate::equalizer::{ChannelMode, to_left_right, to_mid_side};
@@ -9,6 +10,91 @@ use crate::filter::CHUNK;
 use crate::smooth::{Ramp, Smoothing};
 use std::f64::consts::FRAC_1_SQRT_2;
 use tonal_alloy_design::{FilterSpec, FilterType, Realization, Slope};
+
+/// What can be heard instead of the equalizer. Bands are counted from 0.
+///
+/// The deltas are differences between two signals at the same place, before the output gain. What
+/// a band does is the sum of its static and its dynamic part, and so is what all bands do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audition {
+    /// The part of the input that a band works on, before any band changes it.
+    Range(usize),
+    /// What the detector of a band hears.
+    Detector(usize),
+    /// What a band adds to or takes from the signal that reaches it.
+    Band(usize),
+    /// What its dynamics do: the band minus the same band held at its own gain.
+    BandDynamics(usize),
+    /// What the band would do without dynamics.
+    BandStatic(usize),
+    /// What all bands together do.
+    All,
+    /// What the dynamics of all bands do: the equalizer minus the same one with every band held.
+    AllDynamics,
+    /// What the equalizer would do without dynamics.
+    AllStatic,
+}
+
+impl Audition {
+    /// The band it is about, if it is about one.
+    pub fn band(self) -> Option<usize> {
+        match self {
+            Self::Range(b)
+            | Self::Detector(b)
+            | Self::Band(b)
+            | Self::BandDynamics(b)
+            | Self::BandStatic(b) => Some(b),
+            Self::All | Self::AllDynamics | Self::AllStatic => None,
+        }
+    }
+
+    /// Whether it needs a band with dynamics.
+    pub fn needs_dynamics(self) -> bool {
+        matches!(self, Self::Detector(_) | Self::BandDynamics(_))
+    }
+
+    /// A number other than 0 for it, to pass it between threads and programs.
+    pub fn code(self) -> u16 {
+        let kind = match self {
+            Self::Range(_) => 1,
+            Self::Detector(_) => 2,
+            Self::Band(_) => 3,
+            Self::BandDynamics(_) => 4,
+            Self::BandStatic(_) => 5,
+            Self::All => 6,
+            Self::AllDynamics => 7,
+            Self::AllStatic => 8,
+        };
+        kind << 8 | self.band().unwrap_or(0) as u16
+    }
+
+    /// What a [`code`](Self::code) stands for.
+    pub fn from_code(code: u16) -> Option<Self> {
+        let band = usize::from(code & 0xFF);
+        if band >= crate::BAND_COUNT {
+            return None;
+        }
+        Some(match code >> 8 {
+            1 => Self::Range(band),
+            2 => Self::Detector(band),
+            3 => Self::Band(band),
+            4 => Self::BandDynamics(band),
+            5 => Self::BandStatic(band),
+            6 => Self::All,
+            7 => Self::AllDynamics,
+            8 => Self::AllStatic,
+            _ => return None,
+        })
+    }
+
+    /// Whether bands that are held at their own gain have to run along.
+    pub(crate) fn needs_held(self) -> bool {
+        !matches!(
+            self,
+            Self::Range(_) | Self::Detector(_) | Self::Band(_) | Self::All
+        )
+    }
+}
 
 /// The filter that lets through what a band works on: its range for a bell, notch or band
 /// pass, and for shelves and cuts the side that they change. A tilt changes everything.
@@ -32,15 +118,18 @@ fn audition(spec: FilterSpec) -> FilterSpec {
     }
 }
 
-/// A band to hear: its number, filter and channels.
-pub(crate) type Choice = (usize, FilterSpec, ChannelMode);
+/// What to hear, with the filter of the band and the channels it is about.
+pub(crate) type Choice = (Audition, FilterSpec, ChannelMode);
 
 /// Fades between the equalizer and the soloed part of its input. To another band or other
 /// channels it goes through silence, since no state carries over.
 pub(crate) struct Solo<R> {
     wanted: Option<Choice>,
-    /// The band and channels `filter` is for.
-    heard: (usize, ChannelMode),
+    /// What is heard, or was last.
+    heard: (Audition, ChannelMode),
+    /// Whether `heard` has just begun.
+    is_fresh: bool,
+    /// For [`Audition::Range`].
     filter: Band<R>,
     /// 0 for a moment while `heard` changes, else 1.
     level: Ramp,
@@ -55,7 +144,8 @@ impl<R: Realization> Solo<R> {
         filter.set_state(BandState::On);
         Self {
             wanted: None,
-            heard: (0, ChannelMode::Stereo),
+            heard: (Audition::All, ChannelMode::Stereo),
+            is_fresh: false,
             filter,
             level: Ramp::at(1.0),
             presence: Ramp::at(0.0),
@@ -71,20 +161,30 @@ impl<R: Realization> Solo<R> {
         self.level.target() == 0.0
     }
 
-    /// Hears a band, or nothing. Repeating the same changes nothing.
+    /// What is audible at the moment, also while it fades.
+    pub(crate) fn heard(&self) -> Option<Audition> {
+        (!self.is_silent()).then_some(self.heard.0)
+    }
+
+    /// Whether something else is heard since the last call, for whoever provides it.
+    pub(crate) fn take_fresh(&mut self) -> bool {
+        std::mem::take(&mut self.is_fresh)
+    }
+
+    /// Hears something, or only the equalizer. Repeating the same changes nothing.
     pub(crate) fn go(&mut self, to: Option<Choice>) {
         self.wanted = to;
-        let Some((index, spec, mode)) = to else {
+        let Some((what, spec, mode)) = to else {
             return self.presence.go_over(0.0, self.fade_samples);
         };
         if self.is_silent() {
-            self.take((index, spec, mode));
+            self.take((what, spec, mode));
             self.level = Ramp::at(1.0);
-        } else if self.heard == (index, mode) {
+        } else if self.heard == (what, mode) {
             self.filter.set_spec(audition(spec));
             self.level.go_over(1.0, self.fade_samples);
         } else if self.is_between() && self.level.remaining() == 0 {
-            self.take((index, spec, mode));
+            self.take((what, spec, mode));
             self.level.go_over(1.0, self.fade_samples);
         } else {
             self.level.go_over(0.0, self.fade_samples);
@@ -92,8 +192,9 @@ impl<R: Realization> Solo<R> {
         self.presence.go_over(1.0, self.fade_samples);
     }
 
-    fn take(&mut self, (index, spec, mode): Choice) {
-        self.heard = (index, mode);
+    fn take(&mut self, (what, spec, mode): Choice) {
+        self.heard = (what, mode);
+        self.is_fresh = true;
         self.filter.set_spec(audition(spec));
         self.filter.settle();
     }
@@ -112,18 +213,25 @@ impl<R: Realization> Solo<R> {
         (!self.is_silent() && self.is_between()).then(|| self.level.remaining())
     }
 
-    /// The soloed part of `n` samples of input, or `None` while only the equalizer is heard.
+    /// What is soloed of `n` samples, or `None` while only the equalizer is heard. `tap` is what
+    /// the equalizer has provided; the range of a band is filtered from `input` here.
     pub(crate) fn render<const C: usize>(
         &mut self,
         input: &[[f64; CHUNK]; C],
+        tap: &[[f64; CHUNK]; 2],
         n: usize,
     ) -> Option<[[f64; CHUNK]; C]> {
         if self.is_silent() {
             return None;
         }
         let mut out = *input;
+        let is_range = matches!(self.heard.0, Audition::Range(_));
+        if !is_range {
+            out.copy_from_slice(&tap[..C]);
+        }
         let mut io = out.each_mut().map(|c| &mut c[..n]);
         match &mut io[..] {
+            _ if !is_range => {}
             [left, right] => match self.heard.1 {
                 ChannelMode::Stereo => self.filter.process(&mut [left, right]),
                 ChannelMode::Left => {

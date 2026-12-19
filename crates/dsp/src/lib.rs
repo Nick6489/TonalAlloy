@@ -21,3 +21,4 @@ pub use dynamics::{Dynamics, DynamicsState, MAX_KNEE_DB, MAX_RMS_MS, Threshold};
 pub use equalizer::{BAND_COUNT, ChannelMode, Equalizer};
 pub use filter::{MAX_CHANNELS, ParametricFilter};
 pub use smooth::{Path, Smoothing};
+pub use solo::Audition;

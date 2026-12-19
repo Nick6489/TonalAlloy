@@ -1416,6 +1416,7 @@ dependencies = [
  "quiet-list",
  "tonal-alloy-curve",
  "tonal-alloy-design",
+ "tonal-alloy-dsp",
  "tonal-alloy-preset",
  "tonal-alloy-protocol",
  "wx-utils",

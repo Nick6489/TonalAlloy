@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the editor knows and can do, without any window.
 
+use std::time::{Duration, Instant};
 use tonal_alloy_design::{FilterSpec, FilterType, Slope};
+use tonal_alloy_dsp::Audition;
 use tonal_alloy_protocol::Track;
 use tonal_alloy_protocol::params::*;
 
@@ -108,8 +110,10 @@ pub struct Instance {
     pub id: u64,
     pub track: Track,
     pub values: Values,
-    /// The band heard alone. The plugin forgets it with the connection.
-    pub solo: Option<usize>,
+    /// What is heard instead. The plugin forgets it with the connection.
+    pub solo: Option<Audition>,
+    /// How far the dynamics of each band have moved its gain in the last seconds, in dB.
+    movement: [Vec<(Instant, f64)>; BANDS],
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -117,6 +121,59 @@ pub struct Instance {
 struct Step {
     what: String,
     before: Values,
+}
+
+/// How long the farthest movement of a gain is remembered.
+const MOVEMENT_MEMORY: Duration = Duration::from_secs(3);
+
+/// What can be soloed, as it stands in the window; the first is nothing. The places are those of
+/// [`solo_at`].
+pub const SOLOS: [&str; 9] = [
+    "Off",
+    "Range of the band",
+    "What the detector hears",
+    "Delta of the band",
+    "Delta of its dynamics",
+    "Delta without dynamics",
+    "Delta of the equalizer",
+    "Delta of all dynamics",
+    "Delta of the equalizer without dynamics",
+];
+
+/// What stands at a place of [`SOLOS`], for a band.
+pub fn solo_at(place: usize, band: usize) -> Option<Audition> {
+    Some(match place {
+        1 => Audition::Range(band),
+        2 => Audition::Detector(band),
+        3 => Audition::Band(band),
+        4 => Audition::BandDynamics(band),
+        5 => Audition::BandStatic(band),
+        6 => Audition::All,
+        7 => Audition::AllDynamics,
+        8 => Audition::AllStatic,
+        _ => return None,
+    })
+}
+
+/// The place in [`SOLOS`] while `band` is selected. A solo of another band is none of this one.
+pub fn solo_place(what: Option<Audition>, band: Option<usize>) -> usize {
+    (1..SOLOS.len())
+        .find(|p| what.is_some() && what == solo_at(*p, band.unwrap_or(usize::MAX)))
+        .unwrap_or(0)
+}
+
+/// What is said after "Soloed". Nothing for the range of a band, the solo that everybody knows.
+pub fn solo_name(what: Audition) -> &'static str {
+    match what {
+        Audition::Range(_) => "",
+        Audition::Detector(_) => "detector",
+        Audition::Band(_) => "delta",
+        Audition::BandDynamics(_) => "delta of dynamics",
+        Audition::BandStatic(_) => "delta without dynamics",
+        Audition::All => "delta of the equalizer",
+        Audition::AllDynamics => "delta of all dynamics",
+        Audition::AllStatic => "delta of the equalizer without dynamics",
+    }
 }
 
 /// Enough to go back through a long session.
@@ -129,6 +186,7 @@ impl Instance {
             track: Track::default(),
             values: std::array::from_fn(|i| param(i).field.default),
             solo: None,
+            movement: std::array::from_fn(|_| Vec::new()),
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -153,6 +211,40 @@ impl Instance {
             }
         }
         changed
+    }
+
+    /// Takes note of how far gains have moved.
+    pub fn receive_movement(&mut self, moved: &[(u32, f64)], now: Instant) {
+        for &(band, db) in moved {
+            if let Some(past) = self.movement.get_mut(band as usize) {
+                // of those that are too old, the last one still says where it was then
+                let old = past.iter().rposition(|(t, _)| now - *t > MOVEMENT_MEMORY);
+                past.drain(..old.unwrap_or(0));
+                past.push((now, db));
+            }
+        }
+    }
+
+    /// Where the gain of a band is now, relative to its own, and the farthest it was in the last
+    /// seconds, in dB.
+    pub fn movement(&self, band: usize, now: Instant) -> (f64, f64) {
+        let past = &self.movement[band];
+        let current = past.last().map_or(0.0, |(_, db)| *db);
+        let old = past.iter().rposition(|(t, _)| now - *t > MOVEMENT_MEMORY);
+        let recent = past[old.unwrap_or(0)..].iter().map(|(_, db)| *db);
+        let farthest = recent.fold(current, |a, b| if b.abs() > a.abs() { b } else { a });
+        (current, farthest)
+    }
+
+    /// Why something cannot be heard, or would be silence.
+    pub fn problem_with(&self, what: Audition) -> Option<&'static str> {
+        let band = what.band()?;
+        let values = self.band(band);
+        let has_gain = uses(values[TYPE], values[SLOPE]).gain;
+        if what.needs_dynamics() && !has_gain {
+            return Some("This type has no gain that could be dynamic");
+        }
+        (what.needs_dynamics() && values[DYNAMICS] == OFF).then_some("This band is not dynamic")
     }
 
     pub fn band(&self, band: usize) -> Band {
@@ -206,8 +298,15 @@ impl Instance {
         if b[STATE] == BYPASSED {
             line += ", bypassed";
         }
-        if self.solo == Some(band) {
-            line += ", soloed";
+        match self.solo {
+            Some(what) if what.band() == Some(band) => {
+                line += ", soloed";
+                let what = solo_name(what);
+                if !what.is_empty() {
+                    line += &format!(" {what}");
+                }
+            }
+            _ => {}
         }
         line
     }
@@ -595,12 +694,60 @@ mod tests {
     #[test]
     fn the_soloed_band_says_so() {
         let mut i = with(2, &[(STATE, BYPASSED)]);
-        i.solo = Some(2);
+        i.solo = Some(Audition::Range(2));
         assert_eq!(
             i.describe(2),
             "3: Bell, 1 kHz, 0 dB, Q 0.71, bypassed, soloed"
         );
         assert!(!i.describe(1).contains("soloed"));
+        i.solo = Some(Audition::BandDynamics(2));
+        assert!(i.describe(2).ends_with(", soloed delta of dynamics"));
+        i.solo = Some(Audition::All);
+        assert!(!i.describe(2).contains("soloed"));
+    }
+
+    #[test]
+    fn every_solo_has_its_place() {
+        for (place, name) in SOLOS.iter().enumerate().skip(1) {
+            let what = solo_at(place, 4).unwrap();
+            assert_eq!(solo_place(Some(what), Some(4)), place, "{name}");
+            let elsewhere = solo_place(Some(what), Some(5));
+            assert_eq!(elsewhere, if what.band().is_none() { place } else { 0 });
+            assert_eq!(solo_place(Some(what), None), elsewhere);
+        }
+        assert_eq!(solo_place(None, Some(4)), 0);
+        assert!(solo_at(0, 4).is_none());
+    }
+
+    #[test]
+    fn solos_that_need_dynamics_say_so() {
+        let mut i = with(1, &[]);
+        assert!(i.problem_with(Audition::Band(1)).is_none());
+        assert!(i.problem_with(Audition::AllDynamics).is_none());
+        for what in [Audition::Detector(1), Audition::BandDynamics(1)] {
+            assert!(i.problem_with(what).is_some());
+        }
+        i.change("", &[(of_band(1, DYNAMICS), ON)]);
+        assert!(i.problem_with(Audition::Detector(1)).is_none());
+        i.change("", &[(of_band(1, TYPE), 4.0)]);
+        assert!(i.problem_with(Audition::Detector(1)).is_some());
+    }
+
+    #[test]
+    fn the_farthest_movement_is_remembered_for_a_while() {
+        let mut i = Instance::new(1);
+        let start = Instant::now();
+        let at = |s: f64| start + Duration::from_secs_f64(s);
+        assert_eq!(i.movement(3, start), (0.0, 0.0));
+        for (seconds, db) in [(0.0, -2.0), (1.0, -7.5), (1.2, -1.0)] {
+            i.receive_movement(&[(3, db), (99, 1.0)], at(seconds));
+        }
+        assert_eq!(i.movement(3, at(1.3)), (-1.0, -7.5));
+        assert_eq!(i.movement(2, at(1.3)), (0.0, 0.0));
+        // it has rested at -1 since
+        assert_eq!(i.movement(3, at(9.0)), (-1.0, -1.0));
+        i.receive_movement(&[(3, 2.0)], at(9.0));
+        assert_eq!(i.movement(3, at(9.1)), (2.0, 2.0));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! this file rely on.
 #![allow(non_snake_case, clippy::undocumented_unsafe_blocks)]
 
-use crate::engine::{Engine, Solo};
+use crate::engine::{Engine, Movement, Solo};
 use crate::params::{BYPASS, COUNT, Param, Values, index_of, param};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
@@ -42,6 +42,7 @@ struct Shared {
     blocks: AtomicU64,
     track: Mutex<Track>,
     solo: Solo,
+    movement: Movement,
     /// What the editor did, for the thread of the user interface to pass on.
     #[cfg(windows)]
     edits: Mutex<Vec<Edit>>,
@@ -332,6 +333,7 @@ impl IAudioProcessorTrait for Component {
                 self.run(engine, changes, io, data.numSamples, Engine::process_single);
             }
         }
+        self.shared.movement.report(engine);
         kResultOk
     }
 
@@ -748,8 +750,11 @@ mod view {
             track.unwrap_or_else(PoisonError::into_inner).clone()
         }
 
-        fn solo(&self, band: Option<usize>) {
-            self.solo.set(band);
+        fn solo(&self, what: Option<tonal_alloy_dsp::Audition>) {
+            self.solo.set(what);
+        }
+        fn movement(&self, band: usize) -> f64 {
+            self.movement.get(band)
         }
 
         fn edit(&self, edit: Edit) {

@@ -59,7 +59,7 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 
 ## Not compared
 
-- Solo. It belongs to the window of ZL Equalizer 2 and is no parameter, so a host cannot switch it on. Ours was written from the source code and is tested by itself.
+- Solo. The deltas do not exist in ZL Equalizer 2. The range of a band and its detector belong to the window of ZL Equalizer 2 and are no parameters, so a host cannot switch them on. Ours was written from the source code and is tested by itself.
 - Sample rates above 192 kHz as whole plugins. The filters alone were compared.
 - Everything on macOS.
 

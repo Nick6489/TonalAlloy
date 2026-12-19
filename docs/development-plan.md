@@ -344,4 +344,7 @@ The cost, in nanoseconds per stereo frame on the machine named under Performance
 
 A moving band is designed anew for every sample. The part of the design that only depends on the frequency could be kept, as the reference does. That is for Phase 6, unless it gets in the way before.
 
-Still missing from Phase 3: the parallel form, the pass scale, hearing what the detector hears, a display of the gain as it moves, and other ways to link the channels of a detector.
+- Eight kinds of solo: the range of a band, its detector, and the deltas of a band or of the whole equalizer, each with, without or only of the dynamics. For the last two a copy of the bands runs along, held at their own gain. The reference has the first two.
+- The editor shows how far the dynamics move the gain, and says it on request.
+
+Still missing from Phase 3: the parallel form, the pass scale, and other ways to link the channels of a detector.

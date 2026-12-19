@@ -238,14 +238,14 @@ impl<R: Realization> Detector<R> {
 
     /// The positions for the next samples: 0 is the band's own gain, 1 its target. `side` is
     /// what the detector listens to; only the first channel unless there are two. Its power
-    /// counts `weight` times.
+    /// counts `weight` times. Also returns what is left of it after the filter.
     pub(crate) fn run(
         &mut self,
         side: &[[f64; CHUNK]; 2],
         channels: usize,
         weight: f64,
         n: usize,
-    ) -> [f64; CHUNK] {
+    ) -> ([f64; CHUNK], [[f64; CHUNK]; 2]) {
         let mut heard = *side;
         {
             let [a, b] = &mut heard;
@@ -270,7 +270,7 @@ impl<R: Realization> Detector<R> {
             let engaged = fade_curve(self.engagement.next());
             out[i] = engaged * self.follower.next(position);
         }
-        out
+        (out, heard)
     }
 
     /// Moves the threshold with the signal. `power` is what the detector hears, `whole` the side

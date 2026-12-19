@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
+use tonal_alloy_dsp::{Audition, BAND_COUNT};
 use tonal_alloy_protocol::params::{COUNT, param};
 use tonal_alloy_protocol::{Connection, Edit, Message, PROTOCOL, Track, connect};
 
@@ -23,8 +24,10 @@ pub trait Target: Send + Sync + 'static {
     fn value(&self, index: usize, is_running: bool) -> f64;
     /// The track the plugin is on.
     fn track(&self) -> Track;
-    /// Lets one band be heard alone, or all.
-    fn solo(&self, band: Option<usize>);
+    /// Lets something be heard instead of the equalizer, or not.
+    fn solo(&self, what: Option<Audition>);
+    /// How far the dynamics of a band move its gain, in dB.
+    fn movement(&self, band: usize) -> f64;
     /// Passes an edit to the host.
     fn edit(&self, edit: Edit);
 }
@@ -119,6 +122,7 @@ fn talk(
     let mut is_welcome = false;
     let mut sent_track = None;
     let mut sent = [None; COUNT];
+    let mut sent_movement = [0.0; BAND_COUNT];
     let mut blocks = target.blocks();
     let mut last_block: Option<Instant> = None;
     let mut next_report = Instant::now();
@@ -127,7 +131,7 @@ fn talk(
             match message {
                 // another version says so in its own window
                 Message::Welcome { protocol } => is_welcome = protocol == PROTOCOL,
-                Message::Solo(band) if is_welcome => target.solo(band),
+                Message::Solo(what) if is_welcome => target.solo(what),
                 Message::Edit(edit) if is_welcome => {
                     match edit {
                         Edit::Begin { id } => held.push(id),
@@ -156,6 +160,23 @@ fn talk(
             }
             if !changed.is_empty() {
                 connection.send(&Message::Values(changed));
+            }
+            let mut moved = Vec::new();
+            for (band, sent) in sent_movement.iter_mut().enumerate() {
+                // when nothing is processed, nothing moves
+                let now = if is_running {
+                    target.movement(band)
+                } else {
+                    0.0
+                };
+                let is_news = (now - *sent).abs() >= 0.05 || (now == 0.0 && *sent != 0.0);
+                if is_news {
+                    *sent = now;
+                    moved.push((band as u32, now));
+                }
+            }
+            if !moved.is_empty() {
+                connection.send(&Message::Movement(moved));
             }
             let track = target.track();
             if sent_track.as_ref() != Some(&track) {
@@ -209,7 +230,8 @@ mod tests {
         blocks: AtomicU64,
         track: Mutex<Track>,
         edits: Mutex<Vec<Edit>>,
-        solo: Mutex<Option<usize>>,
+        solo: Mutex<Option<Audition>>,
+        movement: Mutex<f64>,
     }
 
     impl Target for Plugin {
@@ -222,8 +244,15 @@ mod tests {
         fn track(&self) -> Track {
             self.track.lock().unwrap().clone()
         }
-        fn solo(&self, band: Option<usize>) {
-            *self.solo.lock().unwrap() = band;
+        fn solo(&self, what: Option<Audition>) {
+            *self.solo.lock().unwrap() = what;
+        }
+        fn movement(&self, band: usize) -> f64 {
+            if band == 7 {
+                *self.movement.lock().unwrap()
+            } else {
+                0.0
+            }
         }
         fn edit(&self, edit: Edit) {
             self.edits.lock().unwrap().push(edit);
@@ -293,15 +322,25 @@ mod tests {
         assert!(got.contains(&Message::Values(vec![(id, 4.5)])), "{got:?}");
         assert!(got.contains(&Message::Track(drums)), "{got:?}");
 
+        // a gain that moves is reported, and rests as soon as the audio stops
+        *plugin.movement.lock().unwrap() = -4.5;
+        plugin.blocks.fetch_add(1, Relaxed);
+        for expected in [-4.5, 0.0] {
+            until("no movement", || {
+                let wanted = Message::Movement(vec![(7, expected)]);
+                editor.poll().unwrap().contains(&wanted).then_some(())
+            });
+        }
+
         // the editor dies while the user holds a slider and a band is soloed
-        editor.send(&Message::Solo(Some(4)));
+        editor.send(&Message::Solo(Some(Audition::Detector(4))));
         editor.send(&Message::Edit(Edit::Begin { id }));
         editor.send(&Message::Edit(Edit::Set { id, value: -3.0 }));
         editor.poll().unwrap();
         until("no edit", || {
             (plugin.edits.lock().unwrap().len() == 2).then_some(())
         });
-        assert_eq!(*plugin.solo.lock().unwrap(), Some(4));
+        assert_eq!(*plugin.solo.lock().unwrap(), Some(Audition::Detector(4)));
         drop(editor);
         until("not let go", || {
             (plugin.edits.lock().unwrap().len() == 3).then_some(())

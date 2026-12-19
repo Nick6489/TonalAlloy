@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The CLAP side.
 
-use crate::engine::{Engine, Solo};
+use crate::engine::{Engine, Movement, Solo};
 use crate::params::{BYPASS, COUNT, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::params::*;
@@ -41,6 +41,7 @@ struct Core {
     blocks: AtomicU64,
     track: Mutex<Track>,
     solo: Solo,
+    movement: Movement,
 }
 
 const BEGIN: u8 = 1;
@@ -96,6 +97,7 @@ impl DefaultPluginFactory for Shell {
                 blocks: AtomicU64::new(0),
                 track: Mutex::default(),
                 solo: Solo::default(),
+                movement: Movement::default(),
             }),
             host,
         })
@@ -234,6 +236,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
             }
         }
         self.shared.core.report(events.output);
+        self.shared.core.movement.report(&self.engine);
         Ok(ProcessStatus::ContinueIfNotQuiet)
     }
 }
@@ -452,8 +455,11 @@ mod gui {
             track.unwrap_or_else(PoisonError::into_inner).clone()
         }
 
-        fn solo(&self, band: Option<usize>) {
-            self.core.solo.set(band);
+        fn solo(&self, what: Option<tonal_alloy_dsp::Audition>) {
+            self.core.solo.set(what);
+        }
+        fn movement(&self, band: usize) -> f64 {
+            self.core.movement.get(band)
         }
 
         fn edit(&self, edit: Edit) {

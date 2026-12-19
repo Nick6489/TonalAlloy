@@ -6,7 +6,7 @@
 use std::io::Read;
 use std::time::Duration;
 use tonal_alloy_protocol::params::{
-    COUNT, FREQUENCY, GAIN, STATE, TYPE, Values, index_of, of_band, param,
+    COUNT, DYNAMICS, FREQUENCY, GAIN, STATE, TYPE, Values, index_of, of_band, param,
 };
 use tonal_alloy_protocol::{Edit, Message, PROTOCOL, Track, connect};
 
@@ -63,11 +63,16 @@ fn run(instance: u64, track: &Track) -> std::io::Result<()> {
                             values.set(i, value);
                             println!("{}: {name} = {}", track.name, param(i).format(value));
                             connection.send(&Message::Values(vec![(id, values.get(i))]));
+                            // dynamics that are switched on move a little
+                            if i == of_band(1, DYNAMICS) {
+                                let moved = if value > 1.0 { -3.2 } else { 0.0 };
+                                connection.send(&Message::Movement(vec![(1, moved)]));
+                            }
                         }
                     }
                 }
-                Message::Solo(band) => match band {
-                    Some(band) => println!("{}: solo of band {}", track.name, band + 1),
+                Message::Solo(what) => match what {
+                    Some(what) => println!("{}: solo {what:?}", track.name),
                     None => println!("{}: no solo", track.name),
                 },
                 _ => {}

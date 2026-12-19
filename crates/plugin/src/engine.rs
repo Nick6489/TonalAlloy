@@ -2,28 +2,45 @@
 //! The audio side, the same for both formats.
 
 use crate::params::{self, COUNT, Values, of_band, param};
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering::Relaxed};
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{
-    BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, MAX_CHANNELS,
+    Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, MAX_CHANNELS,
     Smoothing, Threshold,
 };
 
 const CHUNK: usize = 256;
 
-/// The band to hear alone, as the editor tells the audio thread. Neither saved nor automated.
+/// What to hear instead, as the editor tells the audio thread. Neither saved nor automated.
 #[derive(Default)]
-pub struct Solo(AtomicU8);
+pub struct Solo(AtomicU16);
 
 impl Solo {
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn set(&self, band: Option<usize>) {
-        let number = band.filter(|b| *b < BAND_COUNT).map_or(0, |b| b as u8 + 1);
-        self.0.store(number, Relaxed);
+    pub fn set(&self, what: Option<Audition>) {
+        self.0.store(what.map_or(0, Audition::code), Relaxed);
     }
 
-    pub fn get(&self) -> Option<usize> {
-        usize::from(self.0.load(Relaxed)).checked_sub(1)
+    pub fn get(&self) -> Option<Audition> {
+        Audition::from_code(self.0.load(Relaxed))
+    }
+}
+
+/// How far the dynamics move the gain of each band, as the audio thread tells the editor.
+#[derive(Default)]
+pub struct Movement([AtomicU32; BAND_COUNT]);
+
+impl Movement {
+    pub fn report(&self, engine: &Engine) {
+        for (band, to) in self.0.iter().enumerate() {
+            let db = engine.equalizer.movement(band) as f32;
+            to.store(db.to_bits(), Relaxed);
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn get(&self, band: usize) -> f64 {
+        f64::from(f32::from_bits(self.0[band].load(Relaxed)))
     }
 }
 
@@ -62,7 +79,7 @@ pub struct Engine {
     values: [f64; COUNT],
     /// Bands to update before the next sample. Several changes at one moment make one update.
     changed: [bool; BAND_COUNT],
-    soloed: Option<usize>,
+    soloed: Option<Audition>,
 }
 
 impl Engine {
@@ -92,12 +109,12 @@ impl Engine {
         }
     }
 
-    /// Hears one band alone, or all.
-    pub fn solo(&mut self, band: Option<usize>) {
-        if std::mem::replace(&mut self.soloed, band) != band {
+    /// Hears something instead of the equalizer, or not.
+    pub fn solo(&mut self, what: Option<Audition>) {
+        if std::mem::replace(&mut self.soloed, what) != what {
             // first what is already asked for: the band may be new
             self.update();
-            self.equalizer.set_solo(band);
+            self.equalizer.set_solo(what);
         }
     }
 
@@ -284,8 +301,8 @@ mod tests {
         values.set(of_band(2, params::FREQUENCY), 8000.0);
         let solo = Solo::default();
         let mut engine = Engine::new(48_000.0, 0, &values);
-        let mut level = |band| {
-            solo.set(band);
+        let mut level = |what| {
+            solo.set(what);
             engine.solo(solo.get());
             let mut low: Vec<f64> = (0..48_000)
                 .map(|i| (std::f64::consts::TAU * f64::from(i) / 480.0).sin())
@@ -293,10 +310,10 @@ mod tests {
             engine.process(&mut [&mut low]);
             low[24_000..].iter().fold(0.0f64, |m, x| m.max(x.abs()))
         };
-        assert!(level(Some(2)) < 0.05);
+        assert!(level(Some(Audition::Range(2))) < 0.05);
         assert!((level(None) - 1.0).abs() < 1e-3);
-        // there is no such band
-        assert!((level(Some(24)) - 1.0).abs() < 1e-3);
+        // a bell of 0 dB changes nothing
+        assert!(level(Some(Audition::Band(2))) < 1e-6);
     }
 
     /// A loud sidechain pulls the gain down, however the host cuts the block; a silent one and

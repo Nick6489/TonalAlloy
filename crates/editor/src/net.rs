@@ -21,6 +21,8 @@ pub enum Event {
     },
     Track(Track),
     Values(Vec<(u32, f64)>),
+    /// Gains that dynamics have moved, by band.
+    Movement(Vec<(u32, f64)>),
     /// The plugin has another version and cannot be shown.
     OtherVersion,
     Left,
@@ -73,6 +75,7 @@ fn talk(connection: &mut Connection, post: &dyn Fn(Event)) -> std::io::Result<()
                 }
                 Message::Values(values) if sender.is_some() => first_values.extend(values),
                 Message::Values(values) => post(Event::Values(values)),
+                Message::Movement(moved) => post(Event::Movement(moved)),
                 // the track comes last in the first report, and decides the place of the tab
                 Message::Track(track) => post(match sender.take() {
                     Some(edits) => Event::Joined {

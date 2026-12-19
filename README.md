@@ -24,7 +24,8 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 |---|---|
 | Ctrl+N, Insert in the list, or the Add band button | Add a band |
 | Space in the list, or Ctrl+B | Bypass the band |
-| F6 | Solo the band: hear only the part of the sound it works on, before any band changes it |
+| F6 and its variants | Solo, see below |
+| F7 | Say how far the dynamics move the gain of the band now, and the farthest in the last 3 seconds |
 | Enter in the list | Go to the band's settings |
 | Ctrl+L | Back to the list |
 | Ctrl+Up, Ctrl+Down | Select another band from anywhere |
@@ -38,7 +39,26 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+O | Import a preset file or a curve of Tone Trace |
 | Ctrl+Tab | Next track |
 
-Soloing a bell lets you hear its range. For a shelf, high pass or low pass it is the side that the band changes, and for a left, right, mid or side band only that part. One band at a time can be soloed. A solo is not saved with the project, and ends when you press F6 again, delete the band or close the editor.
+### Solo and delta
+
+F6 lets you hear something else instead of the equalizer. The same key again ends it, and another one switches over.
+
+| Key | What you hear |
+|---|---|
+| F6 | The range the band works on, before any band changes it. For a shelf, high pass or low pass it is the side that the band changes. |
+| Shift+F6 | What the detector of the band hears, after its filter |
+| Ctrl+F6 | The delta of the band: only what it adds or takes away |
+| Ctrl+Shift+F6 | The delta of its dynamics: only what the moving gain does |
+| Ctrl+Alt+F6 | The delta of the band as if its gain did not move |
+| Alt+F6 | The delta of the whole equalizer |
+| Alt+Shift+F6 | The delta of all dynamics |
+| Ctrl+Alt+Shift+F6 | The delta of the whole equalizer as if no gain moved |
+
+Ctrl is for the band, Alt for the whole equalizer, and Shift for the dynamics. The same choices are in the Solo menu and in the Solo box after Bypass band.
+
+A delta is the difference between two signals at the same place. The delta of a band is taken where the band sits among the others, and no delta contains the output gain. The delta of the dynamics and the delta without them add up to the whole one.
+
+One thing at a time can be soloed. A solo is not saved with the project, and ends when you press its key again, delete the band or close the editor.
 
 The arrow keys and Page Up and Page Down move a slider by the same amount at every value. Shift makes the small steps smaller and the large ones larger:
 
