@@ -14,4 +14,4 @@ mod message;
 pub mod params;
 
 pub use connection::{Connection, Listener, channel, connect, connect_to, listen, listen_on};
-pub use message::{Edit, Message, PROTOCOL, Track};
+pub use message::{Edit, Loudness, Message, PROTOCOL, Track};

@@ -18,7 +18,7 @@ use tonal_alloy_design::FilterSpec;
 use tonal_alloy_dsp::Audition;
 use tonal_alloy_preset as preset;
 use tonal_alloy_protocol::params::*;
-use tonal_alloy_protocol::{Edit, Message, Track};
+use tonal_alloy_protocol::{Edit, Loudness, Message, Track};
 use wx_utils::form::Form;
 use wxdragon::prelude::*;
 
@@ -44,11 +44,15 @@ pub enum Command {
     Next,
     Dynamics,
     SpeakMovement,
+    MatchLoudness,
+    SpeakCompensation,
+    Switch,
+    CopyToOther,
 }
 
 impl Command {
     /// Every command with its menu item and help.
-    pub const ALL: [(Self, &str, &str); 25] = [
+    pub const ALL: [(Self, &str, &str); 29] = [
         (Self::Undo, "&Undo\tCtrl+Z", "Take back the last change"),
         (
             Self::Redo,
@@ -162,6 +166,26 @@ impl Command {
             "&Speak Gain Movement\tF7",
             "Say how far the dynamics move the gain of the band",
         ),
+        (
+            Self::MatchLoudness,
+            "&Match Loudness\tCtrl+M",
+            "Listen to the sound, and then make it as loud after the equalizer as before",
+        ),
+        (
+            Self::SpeakCompensation,
+            "S&peak Loudness Compensation\tShift+F7",
+            "Say how much gain the loudness compensation adds",
+        ),
+        (
+            Self::Switch,
+            "&Switch Between A and B\tF8",
+            "Hear the other of two settings of the whole equalizer",
+        ),
+        (
+            Self::CopyToOther,
+            "&Copy to the Other Setting\tShift+F8",
+            "Make the other of the settings A and B equal to this one",
+        ),
     ];
 }
 
@@ -176,6 +200,9 @@ const REST: Duration = Duration::from_millis(600);
 
 /// How the undo step of an imported preset begins.
 const IMPORT: &str = "Import preset ";
+
+/// This many seconds of sound are needed to match the loudness.
+const ENOUGH: f64 = 2.0;
 
 pub struct Page {
     panel: Panel,
@@ -202,9 +229,15 @@ pub struct Page {
     moved_label: StaticText,
     /// Settings of the whole equalizer, by index.
     output: [(usize, ExactSlider); 3],
-    switches: [(usize, CheckBox); 4],
+    switches: [(usize, CheckBox); 5],
     /// The phase, and its resolution, which is only shown for linear phase, as is the last switch.
     phase: [(usize, StaticText, Choice); 2],
+    /// Which of the settings A and B is heard.
+    setting: Choice,
+    /// How much gain the compensation adds, for the eye.
+    compensation_label: StaticText,
+    /// Whether the plugin is measuring the loudness for us.
+    listens: Cell<bool>,
     /// The parameters the user holds, with the time of the last change.
     held: RefCell<HashMap<usize, Instant>>,
     /// Our own recent changes, each with what the plugin has reported since.
@@ -476,6 +509,9 @@ impl Page {
         let right = form;
 
         let form = Form::new(panel);
+        let setting = form.labeled_above("Setting A or B", false, |p| Choice::builder(p).build());
+        ["A", "B"].iter().for_each(|name| setting.append(name));
+        setting.set_accessibility_label("Setting A or B");
         let output_gain = Look {
             name: "Output gain".into(),
             resolution: 0.01,
@@ -503,6 +539,13 @@ impl Page {
             (LOOKAHEAD, lookahead),
         ]
         .map(|(index, look)| (index, slider(&form, &panel, index, &look)));
+        let compensation = form.check_box("Loudness compensation");
+        let compensation_label = StaticText::builder(&panel)
+            .with_label(&compensation_text(0.0))
+            .build();
+        compensation_label.show(false);
+        let sides = SizerFlag::Expand | SizerFlag::Left | SizerFlag::Top;
+        form.sizer().add(&compensation_label, 0, sides, 8);
         let phase = [PHASE, RESOLUTION].map(|index| {
             let (label, control) = hidden_choice(&form, &panel, index);
             (index, label, control)
@@ -546,8 +589,12 @@ impl Page {
                 (INVERT, invert),
                 (BYPASS, bypass_all),
                 (LINEAR_DYNAMICS, linear_dynamics),
+                (COMPENSATION, compensation),
             ],
             phase,
+            setting,
+            compensation_label,
+            listens: Cell::default(),
             held: RefCell::default(),
             recent: RefCell::default(),
             moved: Cell::default(),
@@ -642,6 +689,14 @@ impl Page {
                 }
             });
         });
+        let (on, setting) = (page.clone(), self.setting);
+        setting.on_selection_changed(move |_| {
+            on(&|p| {
+                if setting.get_selection() != Some(u32::from(p.model.borrow().is_b)) {
+                    p.switch();
+                }
+            });
+        });
         for &(index, _, control) in &self.phase {
             let on = page.clone();
             control.on_selection_changed(move |_| {
@@ -696,6 +751,7 @@ impl Page {
         self.edits.replace(edits);
         // the plugin has ended it, too
         self.model.borrow_mut().solo = None;
+        self.listens.set(false);
         self.held.borrow_mut().clear();
         self.recent.borrow_mut().clear();
     }
@@ -823,6 +879,92 @@ impl Page {
         }
     }
 
+    pub fn receive_loudness(&self, loudness: Loudness) {
+        self.model.borrow_mut().loudness = loudness;
+        self.show_compensation();
+    }
+
+    fn show_compensation(&self) {
+        let (is_on, db) = {
+            let model = self.model.borrow();
+            let is_on = model.values[COMPENSATION] >= 0.5;
+            (is_on, model.loudness.compensation_db)
+        };
+        let text = compensation_text(db);
+        if self.compensation_label.get_label() != text {
+            self.compensation_label.set_label(&text);
+        }
+        if self.compensation_label.is_shown() != is_on {
+            self.compensation_label.show(is_on);
+            self.panel.layout();
+        }
+    }
+
+    /// Has the plugin measure the loudness from here on, or end it.
+    fn listen(&self, is_on: bool) {
+        self.listens.set(is_on);
+        self.model.borrow_mut().loudness.seconds = 0.0;
+        let _ = self.edits.borrow().send(Message::Measure(is_on));
+    }
+
+    /// The first time it listens, the second time it sets the output gain.
+    fn match_loudness(&self) {
+        if !self.listens.get() {
+            self.listen(true);
+            return say("Listening. Play the sound, then press Ctrl+M again");
+        }
+        let heard = self.model.borrow().loudness;
+        if heard.seconds < ENOUGH {
+            return say("Not enough sound yet. Still listening");
+        }
+        self.listen(false);
+        let wanted = (heard.difference_db * -100.0).round() / 100.0;
+        let gain = param(OUTPUT_GAIN).legal(wanted);
+        // what is measured replaces what is estimated
+        self.change(
+            "Match loudness",
+            &[(OUTPUT_GAIN, gain), (COMPENSATION, 0.0)],
+        );
+        let limit = if gain == wanted {
+            ""
+        } else {
+            ", as far as it goes"
+        };
+        say(&format!("Output gain {} dB{limit}", model::short(gain, 2)));
+    }
+
+    /// Goes to the other of the settings A and B.
+    fn switch(&self) {
+        self.let_go(true);
+        if self.model.borrow().solo.is_some() {
+            // it would go on with another band of the same number
+            self.set_solo(None);
+        }
+        let band = self.selected();
+        let row = |band: Option<usize>| band.map(|b| self.model.borrow().describe(b));
+        let before = row(band);
+        let changed = self.model.borrow_mut().switch();
+        let is_there = band.is_some_and(|b| self.model.borrow().bands().contains(&b));
+        if !is_there || row(band) != before {
+            // the list keeps the row with the focus as it was read
+            self.set.set(self.set.get() + 1);
+        }
+        self.tell(&changed);
+        if is_there {
+            self.list.select(band.map(|b| (self.set.get(), b)).as_ref());
+        } else {
+            self.list.step(Step::Home);
+        }
+        self.show_band(false);
+        let model = self.model.borrow();
+        let (this, other) = (model.letter(false), model.letter(true));
+        say(&if changed.is_empty() {
+            format!("{this}, the same as {other}")
+        } else {
+            this.into()
+        });
+    }
+
     /// One whole change, with undo.
     fn change(&self, what: &str, to: &[(usize, f64)]) {
         self.let_go(true);
@@ -832,6 +974,10 @@ impl Page {
 
     /// Tells the plugin and shows what has changed here.
     fn tell(&self, changed: &[usize]) {
+        if self.listens.get() && !changed.is_empty() {
+            // what was heard until now is about other settings
+            self.listen(true);
+        }
         for &i in changed {
             let id = param(i).id();
             let value = self.model.borrow().values[i];
@@ -855,6 +1001,9 @@ impl Page {
         let value = (value * 1e6).round() / 1e6;
         self.model.borrow_mut().values[index] = value;
         self.send(Edit::Set { id, value });
+        if self.listens.get() {
+            self.listen(true);
+        }
         self.recent.borrow_mut().insert(index, (now, None));
         self.show_list();
     }
@@ -959,6 +1108,11 @@ impl Page {
             show_check(control, values[*index] >= 0.5);
         }
         self.show_phase(&values);
+        self.show_compensation();
+        let is_b = u32::from(self.model.borrow().is_b);
+        if self.setting.get_selection() != Some(is_b) {
+            self.setting.set_selection(is_b);
+        }
     }
 
     fn show_phase(&self, values: &Values) {
@@ -1071,7 +1225,14 @@ impl Page {
         for (i, (command, label, help)) in Command::ALL.iter().enumerate() {
             let is_for_band = !matches!(
                 command,
-                Command::GoToList | Command::Previous | Command::Next | Command::SpeakMovement
+                Command::GoToList
+                    | Command::Previous
+                    | Command::Next
+                    | Command::SpeakMovement
+                    | Command::MatchLoudness
+                    | Command::SpeakCompensation
+                    | Command::Switch
+                    | Command::CopyToOther
             );
             if is_for_band {
                 menu = menu.append_item(id_of_command(i), label, help);
@@ -1094,6 +1255,23 @@ impl Page {
             }
             Command::GoToList => return self.focus(),
             Command::Solo(place) => return self.toggle_solo(place),
+            Command::MatchLoudness => return self.match_loudness(),
+            Command::Switch => return self.switch(),
+            Command::CopyToOther => {
+                self.let_go(true);
+                let mut model = self.model.borrow_mut();
+                model.copy_to_other();
+                let (this, other) = (model.letter(false), model.letter(true));
+                return say(&format!("{this} copied to {other}"));
+            }
+            Command::SpeakCompensation => {
+                let model = self.model.borrow();
+                return say(&if model.values[COMPENSATION] >= 0.5 {
+                    compensation_text(model.loudness.compensation_db)
+                } else {
+                    "Loudness compensation is off".into()
+                });
+            }
             _ => {}
         }
         let Some(band) = self.selected() else {
@@ -1251,6 +1429,10 @@ fn show_slider(slider: &ExactSlider, value: f64, moves: bool) {
         // a value between two steps of the slider is shown as the nearest
         let _ = slider.set_value(value);
     }
+}
+
+fn compensation_text(db: f64) -> String {
+    format!("Compensation: {} dB", signed(db))
 }
 
 fn movement_text(db: f64) -> String {

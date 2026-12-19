@@ -15,7 +15,7 @@ use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tonal_alloy_dsp::{Audition, BAND_COUNT};
 use tonal_alloy_protocol::params::{COUNT, param};
-use tonal_alloy_protocol::{Connection, Edit, Message, PROTOCOL, Track, connect};
+use tonal_alloy_protocol::{Connection, Edit, Loudness, Message, PROTOCOL, Track, connect};
 
 /// What the link needs of a plugin, from a thread of its own.
 pub trait Target: Send + Sync + 'static {
@@ -29,6 +29,10 @@ pub trait Target: Send + Sync + 'static {
     fn solo(&self, what: Option<Audition>);
     /// How far the dynamics of a band move its gain, in dB.
     fn movement(&self, band: usize) -> f64;
+    /// Starts to measure the loudness anew, or stops.
+    fn measure(&self, is_on: bool);
+    /// What is known of the loudness.
+    fn loudness(&self) -> Loudness;
     /// Passes an edit to the host.
     fn edit(&self, edit: Edit);
     /// The timing that the settings ask for, if it is not the one the plugin runs with.
@@ -148,6 +152,7 @@ fn serve(
     }
     // nor end a solo
     target.solo(None);
+    target.measure(false);
 }
 
 fn talk(
@@ -166,6 +171,7 @@ fn talk(
     let mut sent_track = None;
     let mut sent = [None; COUNT];
     let mut sent_movement = [0.0; BAND_COUNT];
+    let mut sent_loudness = Loudness::default();
     let mut blocks = target.blocks();
     let mut last_block: Option<Instant> = None;
     let mut next_report = Instant::now();
@@ -175,6 +181,7 @@ fn talk(
                 // another version says so in its own window
                 Message::Welcome { protocol } => is_welcome = protocol == PROTOCOL,
                 Message::Solo(what) if is_welcome => target.solo(what),
+                Message::Measure(is_on) if is_welcome => target.measure(is_on),
                 Message::Edit(edit) if is_welcome => {
                     match edit {
                         Edit::Begin { id } => held.push(id),
@@ -221,6 +228,11 @@ fn talk(
             }
             if !moved.is_empty() {
                 connection.send(&Message::Movement(moved));
+            }
+            let loudness = target.loudness();
+            if loudness != sent_loudness {
+                sent_loudness = loudness;
+                connection.send(&Message::Loudness(loudness));
             }
             let track = target.track();
             if sent_track.as_ref() != Some(&track) {
@@ -276,6 +288,7 @@ mod tests {
         edits: Mutex<Vec<Edit>>,
         solo: Mutex<Option<Audition>>,
         movement: Mutex<f64>,
+        loudness: Mutex<Loudness>,
         new_timing: Mutex<Option<Timing>>,
         restarts: AtomicU64,
     }
@@ -299,6 +312,12 @@ mod tests {
             } else {
                 0.0
             }
+        }
+        fn measure(&self, is_on: bool) {
+            self.loudness.lock().unwrap().seconds = if is_on { 1.0 } else { 0.0 };
+        }
+        fn loudness(&self) -> Loudness {
+            *self.loudness.lock().unwrap()
         }
         fn edit(&self, edit: Edit) {
             self.edits.lock().unwrap().push(edit);
@@ -415,6 +434,17 @@ mod tests {
             });
         }
 
+        // the loudness is measured on request
+        editor.send(&Message::Measure(true));
+        let heard = Loudness {
+            seconds: 1.0,
+            ..Loudness::default()
+        };
+        until("no loudness", || {
+            let all = editor.poll().unwrap();
+            all.contains(&Message::Loudness(heard)).then_some(())
+        });
+
         // the editor dies while the user holds a slider and a band is soloed
         editor.send(&Message::Solo(Some(Audition::Detector(4))));
         editor.send(&Message::Edit(Edit::Begin { id }));
@@ -439,6 +469,9 @@ mod tests {
 
         until("still soloed", || {
             plugin.solo.lock().unwrap().is_none().then_some(())
+        });
+        until("still measuring", || {
+            (plugin.loudness.lock().unwrap().seconds == 0.0).then_some(())
         });
 
         // a new editor gets everything again, from the same instance

@@ -15,6 +15,7 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - Gentle bells and shelves side by side instead of one after the other, if you want that.
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
 - Linear phase, if you want it, in four resolutions, also for dynamic bands.
+- Fair comparisons: loudness compensation, an output gain matched to what you hear, and two settings, A and B.
 - No latency, unless you ask for linear phase or a lookahead.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
@@ -28,6 +29,10 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+N, Insert in the list, or the Add band button | Add a band |
 | Space in the list, or Ctrl+B | Bypass the band |
 | F6 and its variants | Solo, see below |
+| F8 | Switch between the settings A and B |
+| Shift+F8 | Copy this setting to the other one |
+| Ctrl+M | Match the loudness: press it, play the sound, press it again |
+| Shift+F7 | Say how much gain the loudness compensation adds |
 | F7 | Say how far the dynamics move the gain of the band now, and the farthest in the last 3 seconds |
 | Enter in the list | Go to the band's settings |
 | Ctrl+L | Back to the list |
@@ -114,6 +119,20 @@ A band can only react to a loud sound after it has begun. With the Lookahead sli
 This delays the output by the same time, also when no band is dynamic and when the equalizer is bypassed. The host is told and moves the other tracks to match. At 0 ms, where it starts, there is no latency at all. The latency changes a moment after the slider has come to rest. In the CLAP version, the host restarts the plugin for that, so automatic thresholds learn anew. The lookahead cannot be automated.
 
 The choice Bypassed in the Dynamics box holds the band at its own gain, while its detector keeps listening.
+
+## Comparing
+
+Louder sound seems better, also when it is not. These three help against that, and are in the Compare menu and after the list of bands.
+
+**Loudness compensation** is a check box. While it is on, the output gets one more gain, so that it stays about as loud as the input while you change the bands. The gain is calculated from the curves of the bands, for sound that has the same power in every octave, as most music nearly does. It is never hidden: the window shows it below the box, and Shift+F7 says it. It only changes when you change something, and is at most 20 dB. It does not know your sound, and takes dynamic bands at the gain they have while the sound is quiet.
+
+**Ctrl+M** measures instead. Press it, play a part that is typical, and press it again. The output gain is then set so that the sound is as loud after the equalizer as before, with everything that dynamic bands did. This takes at least two seconds of sound, and silence does not count. If you change a setting while it listens, it starts anew. It switches the loudness compensation off, because the measured gain replaces the estimated one. One Ctrl+Z brings both back.
+
+**A and B** are two settings of the whole equalizer. F8 goes to the other one, and so does the box Setting A or B. The first time, B is a copy of A, so you can go on from there. Each has an undo of its own. Shift+F8 copies the present setting to the other one, where Ctrl+Z takes that back. The bypass of the equalizer belongs to neither. If the two differ in phase, resolution or lookahead, the sound pauses when you switch.
+
+The project saves the setting that you hear. The other one is lost when you close the editor, so export it as a preset if you want to keep it.
+
+Loudness is measured as in ITU-R BS.1770, the basis of LUFS.
 
 ## Linear phase
 

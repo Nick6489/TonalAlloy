@@ -124,6 +124,7 @@ fn menus() -> MenuBar {
     let mut edit = Menu::builder();
     let mut go = Menu::builder();
     let mut solo = Menu::builder();
+    let mut compare = Menu::builder();
     for (i, (command, label, help)) in Command::ALL.iter().enumerate() {
         let id = id_of_command(i);
         match command {
@@ -135,6 +136,12 @@ fn menus() -> MenuBar {
             }
             Command::Solo(_) | Command::SpeakMovement => {
                 solo = solo.append_item(id, label, help);
+            }
+            Command::Switch
+            | Command::CopyToOther
+            | Command::MatchLoudness
+            | Command::SpeakCompensation => {
+                compare = compare.append_item(id, label, help);
             }
             _ => band = band.append_item(id, label, help),
         }
@@ -165,6 +172,7 @@ fn menus() -> MenuBar {
         .append(edit.build(), "&Edit")
         .append(band.build(), "&Band")
         .append(solo.build(), "&Solo")
+        .append(compare.build(), "&Compare")
         .append(go.build(), "&Go")
         .append(help, "&Help")
         .build()
@@ -457,6 +465,11 @@ impl App {
             Event::Movement(moved) => {
                 if let Some(page) = self.page_of(connection) {
                     page.receive_movement(&moved);
+                }
+            }
+            Event::Loudness(loudness) => {
+                if let Some(page) = self.page_of(connection) {
+                    page.receive_loudness(loudness);
                 }
             }
             Event::OtherVersion => {

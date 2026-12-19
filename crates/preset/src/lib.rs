@@ -309,15 +309,20 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
         // minimum phase and state variable sound the same
         _ => {}
     }
-    for (id, name) in [
-        ("total_static_gain", "Static gain"),
-        ("total_auto_gain", "Auto gain"),
-    ] {
-        if is_on(id) {
-            notes.push(format!(
-                "{name} compensation is on there. Here the loudness is not compensated."
-            ));
-        }
+    if is_on("total_static_gain") {
+        values[COMPENSATION] = 1.0;
+        notes.push(
+            "Static gain compensation is on there. Here it is loudness compensation, which \
+             estimates the loudness in another way."
+                .into(),
+        );
+    }
+    if is_on("total_auto_gain") {
+        notes.push(
+            "Auto gain compensation is on there. Here no gain follows the sound. Match Loudness in \
+             the Compare menu sets a fixed one."
+                .into(),
+        );
     }
     let part = param(of_band(0, CHANNELS)).format(get("total_output_stereo").unwrap_or(0.0));
     if part != "Stereo" {
@@ -700,7 +705,9 @@ mod tests {
             ("pass_scale_on3", on()),
             ("pass_scale_v3", json!(50.0)),
         ];
-        let notes = read(&zl("Para", &settings)).unwrap().notes;
+        let preset = read(&zl("Para", &settings)).unwrap();
+        assert_eq!(apply(&preset)[COMPENSATION], 1.0);
+        let notes = preset.notes;
         let parts = [
             "Band 3 is a pass filter at 50 %",
             "zero phase",

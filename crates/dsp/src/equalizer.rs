@@ -8,6 +8,7 @@ use crate::delay::Delay;
 use crate::dynamics::{Detector, Dynamics, DynamicsState};
 use crate::filter::CHUNK;
 use crate::linear::{LinearPhase, Part, Role, Setting};
+use crate::loudness::{Estimate, Heard, Meter};
 use crate::smooth::{Glide, Ramp, Smoothing};
 use crate::solo::{self, Audition, Solo};
 use tonal_alloy_design::{FilterSpec, GAIN_RANGE_DB, Realization, db_to_gain};
@@ -104,6 +105,16 @@ pub struct Equalizer<R> {
     gain_scale: f64,
     is_parallel: bool,
     output_db: Glide,
+    /// The output gain that was asked for, without the compensation.
+    output_gain: f64,
+    estimate: Estimate,
+    is_compensated: bool,
+    compensation: f64,
+    /// Whether the compensation has to be calculated again, and for how many channels it was.
+    is_louder: bool,
+    channels: usize,
+    meter: Meter<R>,
+    is_measuring: bool,
     /// From 1 to -1 when the polarity is inverted.
     polarity: Ramp,
     /// 1 when the equalizer is heard, 0 when bypassed.
@@ -151,6 +162,14 @@ impl<R: Realization> Equalizer<R> {
             gain_scale: 1.0,
             is_parallel: false,
             output_db: Glide::at(0.0, smoothing.path),
+            output_gain: 0.0,
+            estimate: Estimate::new(sample_rate),
+            is_compensated: false,
+            compensation: 0.0,
+            is_louder: false,
+            channels: crate::MAX_CHANNELS,
+            meter: Meter::new(sample_rate),
+            is_measuring: false,
             polarity: Ramp::at(1.0),
             presence: Ramp::at(1.0),
             sample_rate,
@@ -224,6 +243,7 @@ impl<R: Realization> Equalizer<R> {
             return;
         };
         self.old_linear = std::mem::replace(&mut self.linear, next);
+        self.is_louder = true;
         for index in 0..BAND_COUNT {
             self.find_form(index);
             let slot = &mut self.slots[index];
@@ -272,6 +292,7 @@ impl<R: Realization> Equalizer<R> {
 
     /// Brings a band to where it belongs, with everything asked for.
     fn move_band(&mut self, index: usize) {
+        self.is_louder = true;
         self.find_form(index);
         let slot = &mut self.slots[index];
         if slot.wanted != slot.place && !slot.band.is_idle() {
@@ -344,6 +365,7 @@ impl<R: Realization> Equalizer<R> {
     pub fn set_gain_scale(&mut self, scale: f64) {
         if scale.is_finite() && scale != self.gain_scale {
             self.gain_scale = scale;
+            self.is_louder = true;
             for slot in &mut self.slots {
                 if slot.place != slot.wanted {
                     // it gets its new filter where that belongs, with this scale
@@ -359,9 +381,62 @@ impl<R: Realization> Equalizer<R> {
     /// Sets the gain after all bands.
     pub fn set_output_gain(&mut self, db: f64) {
         if db.is_finite() {
-            let samples = self.smoothing.gain * self.sample_rate;
-            self.output_db.go(db, samples);
+            self.output_gain = db;
+            self.aim_output();
         }
+    }
+
+    fn aim_output(&mut self) {
+        let samples = self.smoothing.gain * self.sample_rate;
+        self.output_db
+            .go(self.output_gain + self.compensation, samples);
+    }
+
+    /// Makes the output about as loud as the input, with one more gain. It comes from the curves of
+    /// the bands, for sound with the same power in every octave, and only changes with them. Of
+    /// dynamic bands it knows the gain that they have while the sound is quiet.
+    pub fn set_compensated(&mut self, is_compensated: bool) {
+        if std::mem::replace(&mut self.is_compensated, is_compensated) != is_compensated {
+            self.is_louder = true;
+        }
+    }
+
+    /// The gain that [`set_compensated`](Self::set_compensated) adds, in dB.
+    pub fn compensation(&self) -> f64 {
+        self.compensation
+    }
+
+    /// Calculates the compensation if something has changed.
+    fn compensate(&mut self) {
+        if !std::mem::take(&mut self.is_louder) {
+            return;
+        }
+        self.compensation = if self.is_compensated {
+            let bands = std::array::from_fn(|i| {
+                let slot = &self.slots[i];
+                (slot.state == BandState::On).then(|| Heard {
+                    spec: slot.scaled(self.gain_scale),
+                    mode: slot.wanted.mode,
+                    is_parallel: slot.wanted.form == Form::Parallel,
+                })
+            });
+            -self.estimate.of(&bands, self.channels == 1)
+        } else {
+            0.0
+        };
+        self.aim_output();
+    }
+
+    /// Measures from here on how much louder the bands make the sound, or stops and forgets it.
+    pub fn set_measuring(&mut self, is_measuring: bool) {
+        self.is_measuring = is_measuring;
+        self.meter.reset();
+    }
+
+    /// How much louder the sound is after the bands, in dB, without the output gain and the
+    /// compensation, and how many seconds of sound say so. Silence does not count.
+    pub fn measured(&self) -> (f64, f64) {
+        self.meter.result()
     }
 
     /// Inverts the output, or not.
@@ -394,6 +469,7 @@ impl<R: Realization> Equalizer<R> {
         }
         self.lookahead.settle();
         self.solo.settle();
+        self.compensate();
         self.output_db = Glide::at(self.output_db.target(), self.smoothing.path);
         self.polarity = Ramp::at(self.polarity.target());
         self.presence = Ramp::at(self.presence.target());
@@ -426,6 +502,10 @@ impl<R: Realization> Equalizer<R> {
         let len = io[0].len();
         let is_even = io.iter().all(|c| c.len() == len) && side.iter().all(|c| c.len() == len);
         assert!(is_even, "channel lengths differ");
+        if std::mem::replace(&mut self.channels, C) != C {
+            self.is_louder = true;
+        }
+        self.compensate();
         let mut start = 0;
         while start < len {
             // a piece ends where a band moves, so that it does so on time
@@ -504,6 +584,9 @@ impl<R: Realization> Equalizer<R> {
                     solo
                 }
             };
+            if self.is_measuring {
+                self.meter.hear(&dry, &piece);
+            }
             self.finish(&dry, solo.as_ref(), &mut piece);
             self.fade_phase(&mut piece);
             for slot in &mut self.slots {

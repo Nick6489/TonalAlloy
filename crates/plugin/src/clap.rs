@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The CLAP side.
 
-use crate::engine::{Engine, Latency, Movement, Solo};
+use crate::engine::{Engine, Latency, Level, Movement, Solo};
 use crate::params::{COUNT, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::latency::{HostLatency, PluginLatency, PluginLatencyImpl};
@@ -43,6 +43,7 @@ struct Core {
     track: Mutex<Track>,
     solo: Solo,
     movement: Movement,
+    level: Level,
     latency: Latency,
 }
 
@@ -103,6 +104,7 @@ impl DefaultPluginFactory for Shell {
                 track: Mutex::default(),
                 solo: Solo::default(),
                 movement: Movement::default(),
+                level: Level::default(),
                 latency: Latency::default(),
             }),
             host,
@@ -227,6 +229,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         self.shared.core.blocks.fetch_add(1, Relaxed);
         self.engine.follow(&self.shared.core.values);
         self.engine.solo(self.shared.core.solo.get());
+        self.shared.core.level.instruct(&mut self.engine);
         let len = audio.frames_count() as usize;
         match audio.input_port(1).map(|port| port.channels()) {
             Some(Ok(SampleType::F64(c) | SampleType::Both(_, c))) => {
@@ -250,6 +253,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         }
         self.shared.core.report(events.output);
         self.shared.core.movement.report(&self.engine);
+        self.shared.core.level.report(&self.engine);
         Ok(ProcessStatus::ContinueIfNotQuiet)
     }
 }
@@ -458,6 +462,7 @@ mod gui {
     use crate::window::{self, ButtonWindow};
     use clack_extensions::gui::*;
     use std::rc::Rc;
+    use tonal_alloy_protocol::Loudness;
 
     /// What the link's thread uses. It ends with [`MainThread`], which the host outlives.
     struct Remote {
@@ -484,6 +489,12 @@ mod gui {
         }
         fn movement(&self, band: usize) -> f64 {
             self.core.movement.get(band)
+        }
+        fn measure(&self, is_on: bool) {
+            self.core.level.measure(is_on);
+        }
+        fn loudness(&self) -> Loudness {
+            self.core.level.get()
         }
 
         fn edit(&self, edit: Edit) {

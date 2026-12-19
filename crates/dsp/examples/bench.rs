@@ -223,6 +223,36 @@ fn bench_linear_dynamic(name: &str, half: usize) {
     );
 }
 
+/// What the loudness costs while a band moves with every block of 64 frames.
+fn bench_loudness(name: &str, is_compensated: bool, is_measuring: bool) {
+    let mut eq = Equalizer::<DirectForm>::new(48_000.0, Smoothing::default());
+    eq.set_compensated(is_compensated);
+    eq.set_measuring(is_measuring);
+    let spec = |i: usize, gain_db: f64| FilterSpec {
+        frequency_hz: 300.0 * (1.0 + 0.3 * i as f64),
+        gain_db,
+        ..FilterSpec::default()
+    };
+    for i in 0..24 {
+        eq.set_band(i, spec(i, 3.0), BandState::On, ChannelMode::Stereo);
+    }
+    eq.settle();
+    let best = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            for n in 0..5000 {
+                let gain_db = f64::from(n % 100) * 0.1;
+                eq.set_band(0, spec(0, gain_db), BandState::On, ChannelMode::Stereo);
+                let (mut l, mut r) = ([0.01; 64], [0.02; 64]);
+                eq.process(&mut [&mut l, &mut r]);
+                black_box((&l, &r));
+            }
+            start.elapsed().as_secs_f64() * 1e9 / (64.0 * 5000.0)
+        })
+        .fold(f64::MAX, f64::min);
+    println!("{name:28} {best:9.2} ns/frame");
+}
+
 fn main() {
     bench_dynamic("24 bells, moving", Slope::Db12, 24, -40.0, false, false);
     bench_dynamic(
@@ -271,6 +301,13 @@ fn main() {
         ("24 dynamic, linear, very high", 16_384),
     ] {
         bench_linear_dynamic(name, half);
+    }
+    for (name, is_compensated, is_measuring) in [
+        ("24 bells, one moves", false, false),
+        ("the same, compensated", true, false),
+        ("the same, measured", false, true),
+    ] {
+        bench_loudness(name, is_compensated, is_measuring);
     }
     if std::env::args().any(|a| a == "dynamic") {
         return;

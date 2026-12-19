@@ -15,6 +15,7 @@ mod dynamics;
 mod equalizer;
 mod filter;
 mod linear;
+mod loudness;
 mod smooth;
 mod solo;
 

@@ -155,9 +155,9 @@ Tonal Alloy takes nothing from this interface. What it must do better, and how w
 | Relative and automatic threshold | Port, made independent of block size | 3 |
 | Parallel structure | Direct port, with transitions of our own. Done | 3 |
 | Phase correction | Linear phase is our own design, done for bands without dynamics. Matched phase is open | 4 |
-| Static gain compensation | Replace the fitted estimate by the real combined response | 5 |
-| Loudness matching | Port (gated, K-weighted) | 5 |
-| Adaptive gain | Redesign: loudness-based, adjustable time, no clipper | 5 |
+| Static gain compensation | Replaced the fitted estimate by the real combined response. Done | 5 |
+| Loudness matching | Our own, K-weighted. Done | 5 |
+| Adaptive gain | Not built: it moves while one listens. Matching sets a fixed gain instead | none |
 | EQ matching | Not built. Users are sent to [Tone Trace](https://github.com/dgl1984/ToneTrace/), whose [curves Tonal Alloy imports as bands](tone-trace.md). Done | 2 |
 | JUCE, GUI, SIMD layer | Not used | none |
 
@@ -330,7 +330,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 705 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 706 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
@@ -406,4 +406,14 @@ The comparison was made with limits that were set before the first measurement. 
 
 At High and Very High the gain takes longer, as the README says, and would miss the second limit. `cargo run --release -p tonal-alloy-dsp --example linear_dynamics` repeats our part of the measurement. All deltas stay exact, also those of one band's dynamics.
 
-Next: matched phase with little latency, if it is worth having beside the two, then what is missing from Phases 2 and 3.
+Phase 5 so far:
+
+- Loudness compensation from the curves of the bands, matching by measurement, and two settings to compare.
+
+The estimate takes 64 frequencies from 20 Hz to 20 kHz, the same power in every octave, the weighting of BS.1770, and 90 % of the power in the middle. For bands on left, right, mid or side it needs that last assumption, and the other bands do not depend on it. It combines the bands as the equalizer does, also in parallel form. Against a measurement with noise of that kind it is at most 0.24 dB off in 27 setups. Real music differs more, depending on where its power is. That is what the measurement is for.
+
+The compensation is only calculated when something changes. While one of 24 bands moves with every block of 64 frames it adds 64 ns per frame, and a measurement adds 14. In REAPER 7.86, both formats measured a band of 6 and one of -9 dB to three decimals.
+
+The second setting lives in the editor and is not saved with the project.
+
+Version 1.0 will come without an analyzer, as decided on 19 December 2026. Proposed before it: spectral dynamics, a fix for false tones when attack and release are shorter than about 1 ms, output of only left, right, mid or side, and what is missing from Phases 2 and 3. Matched phase is left out unless somebody needs it.

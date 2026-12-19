@@ -10,7 +10,7 @@
 use tonal_alloy_dsp::Audition;
 
 /// The version of everything after the welcome. Both sides must have the same.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 /// The longest frame anybody sends. Anything longer is not one of ours.
 const MAX_FRAME: usize = 1 << 16;
@@ -46,6 +46,17 @@ pub struct Track {
     pub name: String,
 }
 
+/// What the plugin knows of the loudness.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Loudness {
+    /// The gain that the compensation adds, in dB.
+    pub compensation_db: f64,
+    /// How much louder the sound is after the bands, as measured, in dB.
+    pub difference_db: f64,
+    /// How many seconds of sound say so. 0 if nothing is measured.
+    pub seconds: f64,
+}
+
 /// One message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -73,6 +84,11 @@ pub enum Message {
     /// From the plugin: bands, counted from 0, and how far their dynamics move their gain at the
     /// moment, in dB. Only those that have changed.
     Movement(Vec<(u32, f64)>),
+    /// From the editor: measure from here on how much louder the bands make the sound, or stop. It
+    /// ends with the connection.
+    Measure(bool),
+    /// From the plugin, whenever it changes.
+    Loudness(Loudness),
     /// From either side after a silence. Means nothing, and is never passed on.
     Alive,
 }
@@ -109,6 +125,13 @@ impl Message {
                 }
             }
             Self::Alive => out.push(7),
+            Self::Measure(is_on) => out.extend([10, u8::from(*is_on)]),
+            Self::Loudness(l) => {
+                out.push(11);
+                for x in [l.compensation_db, l.difference_db, l.seconds] {
+                    out.extend(x.to_le_bytes());
+                }
+            }
             Self::Solo(what) => {
                 out.push(8);
                 out.extend(what.map_or(0, Audition::code).to_le_bytes());
@@ -184,6 +207,15 @@ impl Message {
             }
             7 => Self::Alive,
             8 => Self::Solo(Audition::from_code(u16::from_le_bytes(take(rest)?))),
+            10 => Self::Measure(take::<1>(rest)? != [0]),
+            11 => {
+                let mut next = || Some(f64::from_le_bytes(take(rest)?));
+                Self::Loudness(Loudness {
+                    compensation_db: next()?,
+                    difference_db: next()?,
+                    seconds: next()?,
+                })
+            }
             _ => return None,
         };
         rest.is_empty().then_some(message)
@@ -241,6 +273,13 @@ mod tests {
             Message::Solo(Some(Audition::BandDynamics(23))),
             Message::Solo(Some(Audition::AllStatic)),
             Message::Movement(vec![(3, -2.5)]),
+            Message::Measure(true),
+            Message::Measure(false),
+            Message::Loudness(Loudness {
+                compensation_db: -1.5,
+                difference_db: 2.25,
+                seconds: 3.5,
+            }),
             Message::Solo(None),
             Message::Alive,
         ]

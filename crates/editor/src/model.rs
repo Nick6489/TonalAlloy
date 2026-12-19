@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 use tonal_alloy_design::{FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::Audition;
-use tonal_alloy_protocol::Track;
 use tonal_alloy_protocol::params::*;
+use tonal_alloy_protocol::{Loudness, Track};
 
 /// How many bands there are.
 pub const BANDS: usize = 24;
@@ -116,6 +116,19 @@ pub struct Instance {
     pub solo: Option<Audition>,
     /// How far the dynamics of each band have moved its gain in the last seconds, in dB.
     movement: [Vec<(Instant, f64)>; BANDS],
+    /// What the plugin says of the loudness.
+    pub loudness: Loudness,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// The other of the settings A and B, once there is one.
+    other: Option<Other>,
+    /// Whether the present setting is B.
+    pub is_b: bool,
+}
+
+/// A setting that is not heard at the moment.
+struct Other {
+    values: Values,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -189,8 +202,50 @@ impl Instance {
             values: std::array::from_fn(|i| param(i).field.default),
             solo: None,
             movement: std::array::from_fn(|_| Vec::new()),
+            loudness: Loudness::default(),
             undo: Vec::new(),
             redo: Vec::new(),
+            other: None,
+            is_b: false,
+        }
+    }
+
+    /// `A` or `B`: the present setting, or the other one.
+    pub fn letter(&self, is_other: bool) -> &'static str {
+        if self.is_b == is_other { "A" } else { "B" }
+    }
+
+    /// Goes to the other setting, with its own undo. The first time it is a copy of this one. The
+    /// bypass of the equalizer belongs to neither. Returns the parameters that are different now.
+    pub fn switch(&mut self) -> Vec<usize> {
+        let mut other = self.other.take().unwrap_or(Other {
+            values: self.values,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        });
+        other.values[BYPASS] = self.values[BYPASS];
+        self.is_b = !self.is_b;
+        let before = self.values;
+        let changed = self.replace(other.values);
+        self.other = Some(Other {
+            values: before,
+            undo: std::mem::replace(&mut self.undo, other.undo),
+            redo: std::mem::replace(&mut self.redo, other.redo),
+        });
+        changed
+    }
+
+    /// Makes the other setting equal to this one. It can be undone there.
+    pub fn copy_to_other(&mut self) {
+        let what = format!("Copy from {}", self.letter(false));
+        let Some(other) = &mut self.other else {
+            // it will be a copy as soon as somebody goes there
+            return;
+        };
+        if other.values != self.values {
+            let before = std::mem::replace(&mut other.values, self.values);
+            other.undo.push(Step { what, before });
+            other.redo.clear();
         }
     }
 
@@ -487,6 +542,27 @@ mod tests {
         }
         i.change("set up", &set_band(band, b));
         i
+    }
+
+    #[test]
+    fn a_and_b_are_two_settings_with_their_own_undo() {
+        let mut i = Instance::new(1);
+        i.change("louder", &[(OUTPUT_GAIN, 3.0)]);
+        assert_eq!((i.letter(false), i.letter(true)), ("A", "B"));
+        // the first time it is a copy
+        assert!(i.switch().is_empty());
+        assert_eq!((i.letter(false), i.letter(true)), ("B", "A"));
+        assert!(i.undo().is_none());
+        i.change("softer", &[(OUTPUT_GAIN, -3.0), (BYPASS, 1.0)]);
+        // the bypass is for comparing, too, so it stays
+        assert_eq!(i.switch(), [OUTPUT_GAIN]);
+        assert_eq!((i.values[OUTPUT_GAIN], i.values[BYPASS]), (3.0, 1.0));
+        assert_eq!(i.undo().unwrap().0, "louder");
+        i.redo();
+        i.copy_to_other();
+        assert!(i.switch().is_empty());
+        assert_eq!(i.undo().unwrap().0, "Copy from A");
+        assert_eq!(i.values[OUTPUT_GAIN], -3.0);
     }
 
     #[test]

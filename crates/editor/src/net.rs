@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 use std::thread::sleep;
 use std::time::Duration;
-use tonal_alloy_protocol::{Connection, Message, PROTOCOL, Track, listen};
+use tonal_alloy_protocol::{Connection, Loudness, Message, PROTOCOL, Track, listen};
 use wx_utils::post_to_ui;
 
 /// What happens on a connection.
@@ -23,6 +23,7 @@ pub enum Event {
     Values(Vec<(u32, f64)>),
     /// Gains that dynamics have moved, by band.
     Movement(Vec<(u32, f64)>),
+    Loudness(Loudness),
     /// The plugin has another version and cannot be shown.
     OtherVersion,
     Left,
@@ -76,6 +77,7 @@ fn talk(connection: &mut Connection, post: &dyn Fn(Event)) -> std::io::Result<()
                 Message::Values(values) if sender.is_some() => first_values.extend(values),
                 Message::Values(values) => post(Event::Values(values)),
                 Message::Movement(moved) => post(Event::Movement(moved)),
+                Message::Loudness(loudness) => post(Event::Loudness(loudness)),
                 // the track comes last in the first report, and decides the place of the tab
                 Message::Track(track) => post(match sender.take() {
                     Some(edits) => Event::Joined {

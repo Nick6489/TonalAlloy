@@ -9,6 +9,7 @@ use tonal_alloy_dsp::{
     Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, LinearPhase,
     Link, MAX_CHANNELS, Smoothing, Threshold,
 };
+use tonal_alloy_protocol::Loudness;
 
 const CHUNK: usize = 256;
 
@@ -42,6 +43,57 @@ impl Movement {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn get(&self, band: usize) -> f64 {
         f64::from(f32::from_bits(self.0[band].load(Relaxed)))
+    }
+}
+
+/// What the editor wants measured, and what the audio thread says of the loudness.
+#[derive(Default)]
+pub struct Level {
+    /// A number for each wish. Odd ones start a measurement, even ones end it.
+    wish: AtomicU32,
+    compensation_db: AtomicU32,
+    difference_db: AtomicU32,
+    seconds: AtomicU32,
+}
+
+impl Level {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn measure(&self, is_on: bool) {
+        // only the link to the editor writes this
+        let last = self.wish.load(Relaxed);
+        let next = (last | 1).wrapping_add(if is_on { 2 } else { 1 });
+        self.seconds.store(0, Relaxed);
+        self.wish.store(next, Relaxed);
+    }
+
+    /// For the audio thread, before each block.
+    pub fn instruct(&self, engine: &mut Engine) {
+        let wish = self.wish.load(Relaxed);
+        if std::mem::replace(&mut engine.wish, wish) != wish {
+            engine.equalizer.set_measuring(wish % 2 == 1);
+        }
+    }
+
+    /// The same after each block.
+    pub fn report(&self, engine: &Engine) {
+        let (difference, seconds) = engine.equalizer.measured();
+        for (to, x) in [
+            (&self.compensation_db, engine.equalizer.compensation()),
+            (&self.difference_db, difference),
+            (&self.seconds, seconds),
+        ] {
+            to.store((x as f32).to_bits(), Relaxed);
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn get(&self) -> Loudness {
+        let of = |x: &AtomicU32| f64::from(f32::from_bits(x.load(Relaxed)));
+        Loudness {
+            compensation_db: of(&self.compensation_db),
+            difference_db: of(&self.difference_db),
+            seconds: of(&self.seconds),
+        }
     }
 }
 
@@ -204,6 +256,8 @@ pub struct Engine {
     equalizer: Equalizer<DirectForm>,
     /// What it started with.
     timing: Timing,
+    /// The last wish of [`Level`].
+    wish: u32,
     /// Filled by the shell before each block.
     pub side: SideInput,
     values: [f64; COUNT],
@@ -227,6 +281,7 @@ impl Engine {
                 .with_lookahead(timing.lookahead as usize, most as usize)
                 .with_linear_phase(timing.linear_phase(sample_rate)),
             timing,
+            wish: 0,
             values: std::array::from_fn(|i| param(i).field.default),
             changed: [false; BAND_COUNT],
             soloed: None,
@@ -284,6 +339,7 @@ impl Engine {
             (_, params::GAIN_SCALE) => self.equalizer.set_gain_scale(plain / 100.0),
             (_, params::INVERT) => self.equalizer.set_inverted(plain >= 0.5),
             (_, params::PARALLEL) => self.equalizer.set_parallel(plain >= 0.5),
+            (_, params::COMPENSATION) => self.equalizer.set_compensated(plain >= 0.5),
             (_, params::LINEAR_DYNAMICS) => self.equalizer.set_linear_dynamics(plain >= 0.5),
             _ => {}
         }
@@ -559,6 +615,32 @@ mod tests {
         assert_eq!(place(&mut engine), Some(960));
         latency.set(None);
         assert_eq!((latency.get(), latency.wanted(&values)), (None, None));
+    }
+
+    #[test]
+    fn the_loudness_is_measured_as_often_as_asked() {
+        let values = Values::default();
+        values.set(of_band(0, params::STATE), 2.0);
+        values.set(of_band(0, params::TYPE), 10.0);
+        values.set(of_band(0, params::GAIN), -6.0);
+        let (level, mut engine) = (Level::default(), Engine::new(48_000.0, 0, &values));
+        let mut play = |level: &Level| {
+            for _ in 0..100 {
+                level.instruct(&mut engine);
+                engine.process(&mut [&mut [0.25, -0.25].repeat(240)]);
+                level.report(&engine);
+            }
+            level.get()
+        };
+        assert_eq!(play(&level), Loudness::default());
+        for _ in 0..2 {
+            level.measure(true);
+            let heard = play(&level);
+            assert!((heard.difference_db + 6.0).abs() < 1e-4, "{heard:?}");
+            assert!((heard.seconds - 1.0).abs() < 1e-4, "{heard:?}");
+        }
+        level.measure(false);
+        assert_eq!(play(&level), Loudness::default());
     }
 
     #[test]

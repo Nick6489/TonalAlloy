@@ -36,6 +36,7 @@ A preset is a text file in [JSON](https://www.json.org), encoded in UTF-8, with 
 | Phase | Minimum, Linear. The same holds for Minimum. |
 | Linear Phase Resolution | Low, Medium, High, Very High. The same holds for Medium. |
 | Linear Phase Dynamics | Off, On. The same holds for Off. |
+| Loudness Compensation | Off, On. The same holds for Off. |
 | Bands | A list of the bands in use, in any order |
 
 Each band:
@@ -89,7 +90,8 @@ These have no equivalent yet. The import reports them where they change the soun
 | Pass scale of low pass and high pass filters | Full strength |
 | Matched and mixed phase | Minimum phase |
 | Zero phase | Linear phase at the resolution Medium. There, the phase is only corrected in full above 190 Hz. |
-| Static gain and auto gain compensation | No compensation |
+| Static gain compensation | Loudness compensation, which estimates the loudness in another way |
+| Auto gain compensation | No compensation |
 | Output of only left, right, mid or side | Everything |
 
 The other settings are not taken over, and not reported: the analyzer, the window, the bypass, and the dynamics settings of bands that are not dynamic.

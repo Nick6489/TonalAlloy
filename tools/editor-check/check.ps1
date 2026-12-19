@@ -392,6 +392,30 @@ public static class Check {
             Until("the row forgets them, too", () => { PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero);
                 return !Rows(root)[1].Contains("dynamic") ? "" : null; });
 
+            const int match = 6125, switchSides = 6127;
+            Func<string> side = () => Chosen(root, "Setting A or B");
+            PostMessage(handle, 0x111, (IntPtr)match, IntPtr.Zero);
+            Until("the plugin measures", () => said("Drums: measure true") ? "" : null);
+            Until("the loudness is matched", () => { PostMessage(handle, 0x111, (IntPtr)match, IntPtr.Zero); Thread.Sleep(200);
+                return said("Drums: Output Gain = -2.50") ? "" : null; });
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("the match is undone", () => said("Drums: Output Gain = 0.00") ? "" : null);
+            Expect("the loudness is matched, and undone", true, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)switchSides, IntPtr.Zero);
+            Until("setting B", () => side() == "B" && Rows(root).Count == 2 ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6104, IntPtr.Zero); // Add Band
+            Until("a band in B", () => Rows(root).Count == 3 ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)switchSides, IntPtr.Zero);
+            Until("A without it", () => side() == "A" && Rows(root).Count == 2 ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)switchSides, IntPtr.Zero);
+            Until("B with it", () => side() == "B" && Rows(root).Count == 3 ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("B undoes its own change", () => Rows(root).Count == 2 ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)switchSides, IntPtr.Zero);
+            Until("back in A", () => side() == "A" ? "" : null);
+            Expect("A and B are two settings", true, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
+
             var parallel = Find(root, ControlType.CheckBox, "Parallel form");
             PostMessage(handle, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
             Until("the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
@@ -502,7 +526,8 @@ public static class Check {
 
             var stops = TabStops(handle);
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane"))
-                && stops.Contains("CheckBox \"Parallel form\"") && stops.Contains("Slider \"Lookahead\""), log, ref failures);
+                && stops.Contains("CheckBox \"Parallel form\"") && stops.Contains("Slider \"Lookahead\"")
+                && stops.Contains("ComboBox \"Setting A or B\"") && stops.Contains("CheckBox \"Loudness compensation\""), log, ref failures);
             Press(handle, "Add band");
             Until("the button adds a band", () => Rows(root).Count == 3 ? "" : null);
             KeyWith(handle, f6, false, false, "solo of the new band", () => last() == "Drums: solo Range(2)");

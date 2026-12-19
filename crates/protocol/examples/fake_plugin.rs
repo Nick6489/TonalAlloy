@@ -8,7 +8,7 @@ use std::time::Duration;
 use tonal_alloy_protocol::params::{
     COUNT, DYNAMICS, FREQUENCY, GAIN, STATE, TYPE, Values, index_of, of_band, param,
 };
-use tonal_alloy_protocol::{Edit, Message, PROTOCOL, Track, connect};
+use tonal_alloy_protocol::{Edit, Loudness, Message, PROTOCOL, Track, connect};
 
 fn main() {
     for (i, argument) in std::env::args().skip(1).enumerate() {
@@ -70,6 +70,16 @@ fn run(instance: u64, track: &Track) -> std::io::Result<()> {
                             }
                         }
                     }
+                }
+                Message::Measure(is_on) => {
+                    println!("{}: measure {is_on}", track.name);
+                    // as if something 2.5 dB louder had been heard for a while
+                    let seconds = if is_on { 5.0 } else { 0.0 };
+                    connection.send(&Message::Loudness(Loudness {
+                        compensation_db: -1.2,
+                        difference_db: 2.5,
+                        seconds,
+                    }));
                 }
                 Message::Solo(what) => match what {
                     Some(what) => println!("{}: solo {what:?}", track.name),

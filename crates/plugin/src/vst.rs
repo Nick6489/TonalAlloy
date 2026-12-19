@@ -8,7 +8,7 @@
 //! this file rely on.
 #![allow(non_snake_case, clippy::undocumented_unsafe_blocks)]
 
-use crate::engine::{Engine, Exchange, Latency, Movement, Solo, Timing};
+use crate::engine::{Engine, Exchange, Latency, Level, Movement, Solo, Timing};
 use crate::params::{BYPASS, COUNT, Param, Values, index_of, param};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
@@ -43,6 +43,7 @@ struct Shared {
     track: Mutex<Track>,
     solo: Solo,
     movement: Movement,
+    level: Level,
     latency: Latency,
     /// The lookahead and the phase for the audio thread. REAPER 7.86 asks for a new latency, but
     /// does not restart the plugin for it as other hosts do, so both have to change while the sound
@@ -339,6 +340,7 @@ impl IAudioProcessorTrait for Component {
         self.shared.blocks.fetch_add(1, Relaxed);
         engine.follow(&self.shared.values);
         engine.solo(self.shared.solo.get());
+        self.shared.level.instruct(engine);
         engine.set_lookahead(self.shared.lookahead.load(Relaxed));
         engine.exchange_phase(&self.shared.phase);
         unsafe {
@@ -353,6 +355,7 @@ impl IAudioProcessorTrait for Component {
             }
         }
         self.shared.movement.report(engine);
+        self.shared.level.report(engine);
         kResultOk
     }
 
@@ -778,6 +781,12 @@ mod view {
         }
         fn movement(&self, band: usize) -> f64 {
             self.movement.get(band)
+        }
+        fn measure(&self, is_on: bool) {
+            self.level.measure(is_on);
+        }
+        fn loudness(&self) -> tonal_alloy_protocol::Loudness {
+            self.level.get()
         }
 
         fn edit(&self, edit: Edit) {
