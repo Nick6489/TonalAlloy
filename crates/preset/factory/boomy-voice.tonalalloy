@@ -1,0 +1,24 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Bands": [
+    {
+      "Band": 1,
+      "Type": "High Pass",
+      "Frequency": 70.0,
+      "Slope": "24 dB/oct"
+    },
+    {
+      "Band": 2,
+      "Type": "Low Shelf",
+      "Frequency": 250.0,
+      "Dynamics": "On",
+      "Target Gain": -6.0,
+      "Threshold Mode": "Automatic",
+      "Threshold Reference": "Absolute",
+      "Threshold Offset": 5.0,
+      "Attack": 15.0,
+      "Release": 150.0
+    }
+  ]
+}

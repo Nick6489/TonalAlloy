@@ -1,0 +1,19 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Bands": [
+    {
+      "Band": 1,
+      "Type": "Bell",
+      "Frequency": 6500.0,
+      "Q": 0.9,
+      "Dynamics": "On",
+      "Target Gain": -8.0,
+      "Threshold Mode": "Automatic",
+      "Threshold Reference": "Relative",
+      "Threshold Offset": 3.0,
+      "Attack": 2.0,
+      "Release": 60.0
+    }
+  ]
+}

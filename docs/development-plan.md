@@ -334,15 +334,17 @@ Phase 2 so far:
 
 All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
-- The editor: a tab per instance, the list of bands, ExactSlider for all continuous values, undo and redo, and the band operations of the brief except finding bands by frequency.
+- The editor: a tab per instance, the list of bands, ExactSlider for all continuous values, undo and redo, and the band operations of the brief.
 
 - Presets as files in a [documented format](preset-format.md), and import of presets of ZL Equalizer 2 with a report of what has no equivalent.
 
 - Import of the [curves of Tone Trace](tone-trace.md) as bands.
 
-Conveniences such as finding bands by frequency come when the features are complete.
+- Finding bands by frequency: a list of what each band does at a frequency, instead of a curve to look at.
 
-Still missing from Phase 2: finding bands by frequency, factory presets (among them one that ducks music under two panned voices, with the detector link on Maximum), the editor's button on macOS, and use in practice over some time.
+- Factory presets, in `crates/preset/factory`. Each was played with a test sound through the built plugin. The music under a voice goes down by 6 dB, whether the voice is on one side or in the middle.
+
+Still missing from Phase 2: the editor's button on macOS, and use in practice over some time.
 
 Phase 3 so far:
 
@@ -454,4 +456,4 @@ The compensation is only calculated when something changes. While one of 24 band
 
 The editor switches between the settings. The plugin only keeps the one that is not heard, and saves it in the same state under identifiers of its own, which older versions skip. A preset contains the one that is heard.
 
-Version 1.0 will come without an analyzer, as decided on 19 December 2026. Proposed before it: finding bands by frequency, and factory presets. Matched phase is left out unless somebody needs it.
+Version 1.0 will come without an analyzer, as decided on 19 December 2026. What was proposed before it is done. It is for Windows only at first, and version numbers follow [semantic versioning](https://semver.org) from then on. Matched phase is left out unless somebody needs it.

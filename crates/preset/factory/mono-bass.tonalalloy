@@ -1,0 +1,13 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Bands": [
+    {
+      "Band": 1,
+      "Type": "High Pass",
+      "Frequency": 120.0,
+      "Slope": "24 dB/oct",
+      "Channels": "Side"
+    }
+  ]
+}

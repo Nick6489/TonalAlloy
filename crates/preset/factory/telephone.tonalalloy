@@ -1,0 +1,18 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Bands": [
+    {
+      "Band": 1,
+      "Type": "High Pass",
+      "Frequency": 300.0,
+      "Slope": "48 dB/oct"
+    },
+    {
+      "Band": 2,
+      "Type": "Low Pass",
+      "Frequency": 3400.0,
+      "Slope": "48 dB/oct"
+    }
+  ]
+}

@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tonal_alloy_curve::{self as curve, Fit, Source};
 use tonal_alloy_preset as preset;
+use tonal_alloy_protocol::params::{FREQUENCY, of_band, param};
 use wx_utils::{AboutBoxBuilder, show_error, show_info, window_geometry};
 use wxdragon::prelude::*;
 use wxdragon::timer::Timer;
@@ -53,6 +54,8 @@ const ID_ABOUT: i32 = 6000;
 const ID_CLOSE: i32 = 6001;
 const ID_IMPORT: i32 = 6002;
 const ID_EXPORT: i32 = 6003;
+const ID_FIND: i32 = 6004;
+const ID_FACTORY: i32 = 6005;
 const ID_COMMANDS: i32 = 6100;
 
 /// A screen reader falls silent when a dialog closes and the window comes back, so what is said
@@ -146,11 +149,21 @@ fn menus() -> MenuBar {
             _ => band = band.append_item(id, label, help),
         }
     }
+    go = go.append_item(
+        ID_FIND,
+        "&Find Band by Frequency...\tCtrl+F",
+        "See what each band does at a frequency, and go to one",
+    );
     let file = Menu::builder()
         .append_item(
             ID_IMPORT,
             "&Import Preset or Curve...\tCtrl+O",
             "Load a preset, or add bands for a correction curve of Tone Trace",
+        )
+        .append_item(
+            ID_FACTORY,
+            "&Factory Presets...\tCtrl+Shift+O",
+            "Load one of the presets that come with Tonal Alloy",
         )
         .append_item(
             ID_EXPORT,
@@ -253,6 +266,8 @@ impl App {
             ID_CLOSE => self.frame.close(false),
             ID_IMPORT => self.import(),
             ID_EXPORT => self.export(),
+            ID_FIND => self.find(),
+            ID_FACTORY => self.import_factory(),
             ID_ABOUT => AboutBoxBuilder::new(&self.frame)
                 .name("Tonal Alloy")
                 .version(env!("CARGO_PKG_VERSION"))
@@ -380,19 +395,92 @@ impl App {
         self.say_later(format!("Imported {name} as {count}"));
     }
 
-    fn choose_fit<'a>(&self, fits: &'a [Fit], message: &str) -> Option<&'a Fit> {
-        let lines: Vec<_> = fits.iter().map(describe_fit).collect();
-        let lines: Vec<_> = lines.iter().map(String::as_str).collect();
-        let dialog =
-            SingleChoiceDialog::builder(&self.frame, message, "Number of Bands", &lines).build();
-        // closer than this is rarely worth more bands
-        let is_close = |f: &Fit| f.largest_db <= 1.05 && f.typical_db <= 0.35;
-        let usual = fits.iter().position(is_close);
-        dialog.set_selection(usual.unwrap_or(fits.len() - 1) as i32);
+    /// Lets the user choose a line. Returns its place.
+    fn choose_line(
+        &self,
+        title: &str,
+        message: &str,
+        lines: &[&str],
+        first: usize,
+    ) -> Option<usize> {
+        let dialog = SingleChoiceDialog::builder(&self.frame, message, title, lines).build();
+        dialog.set_selection(first as i32);
         let is_chosen = dialog.show_modal() == ID_OK;
         let choice = usize::try_from(dialog.get_selection()).ok();
         dialog.destroy();
-        fits.get(choice.filter(|_| is_chosen)?)
+        choice.filter(|_| is_chosen)
+    }
+
+    fn find(&self) {
+        let title = "Find Band by Frequency";
+        let Some(page) = self.current() else {
+            return say("There is no track to find a band on");
+        };
+        if page.bands_at(1000.0).is_empty() {
+            return say("There are no bands");
+        }
+        let question = "Frequency, such as 250 or 2.4k:";
+        let dialog = TextEntryDialog::builder(&self.frame, question, title)
+            .with_style(TextEntryDialogStyle::Default | TextEntryDialogStyle::ProcessEnter)
+            .build();
+        let is_given = dialog.show_modal() == ID_OK;
+        let text = dialog.get_value().unwrap_or_default();
+        dialog.destroy();
+        if !is_given || text.trim().is_empty() {
+            return;
+        }
+        let Some(hz) = param(of_band(0, FREQUENCY)).parse(&text) else {
+            return show_error(
+                &self.frame,
+                format!("\"{text}\" is not a frequency."),
+                title,
+            );
+        };
+        if !self.is_there(&page, title) {
+            return;
+        }
+        let found = page.bands_at(hz);
+        let lines: Vec<_> = found.iter().map(|(_, line)| line.as_str()).collect();
+        let message = format!(
+            "What each band does at {}. Those that do the most come first.",
+            model::frequency(hz)
+        );
+        if let Some(place) = self.choose_line(title, &message, &lines, 0)
+            && self.is_there(&page, title)
+            && let Some((band, _)) = found.get(place)
+        {
+            page.go_to_band(*band);
+        }
+    }
+
+    fn import_factory(&self) {
+        let title = "Factory Presets";
+        let Some(page) = self.current() else {
+            return say("There is no track to load a preset into");
+        };
+        let lines = preset::FACTORY
+            .each_ref()
+            .map(|f| format!("{}: {}", f.name, f.purpose));
+        let message = "A preset replaces all bands and the output settings. Undo takes it back.";
+        let lines = lines.each_ref().map(String::as_str);
+        if let Some(place) = self.choose_line(title, message, &lines, 0)
+            && self.is_there(&page, title)
+            && let Some(factory) = preset::FACTORY.get(place)
+        {
+            let preset = factory.preset();
+            page.import(factory.name, &preset.changes);
+            self.say_later(format!("Loaded {}, {}", factory.name, bands(preset.bands)));
+        }
+    }
+
+    fn choose_fit<'a>(&self, fits: &'a [Fit], message: &str) -> Option<&'a Fit> {
+        let lines: Vec<_> = fits.iter().map(describe_fit).collect();
+        let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+        // closer than this is rarely worth more bands
+        let is_close = |f: &Fit| f.largest_db <= 1.05 && f.typical_db <= 0.35;
+        let usual = fits.iter().position(is_close);
+        let first = usual.unwrap_or(fits.len() - 1);
+        fits.get(self.choose_line("Number of Bands", message, &lines, first)?)
     }
 
     fn export(&self) {

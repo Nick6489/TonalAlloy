@@ -16,6 +16,7 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
 - Spectral dynamics: a band that only moves where the sound stands out from its surroundings.
 - Linear phase, if you want it, in four resolutions, also for dynamic bands.
+- Low and high passes at any part of their strength, for slopes such as 3 dB per octave.
 - Fair comparisons: loudness compensation, an output gain matched to what you hear, and two settings, A and B.
 - No latency, unless you ask for linear phase, spectral dynamics or a lookahead.
 - 64-bit processing that never clips.
@@ -38,6 +39,7 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Enter in the list | Go to the band's settings |
 | Ctrl+L | Back to the list |
 | Ctrl+Up, Ctrl+Down | Select another band from anywhere |
+| Ctrl+F | Find a band by frequency, see below |
 | Ctrl+D | Duplicate |
 | Delete in the list, or Ctrl+Delete | Delete the band |
 | Ctrl+I | Invert the gain |
@@ -46,7 +48,28 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy a band, paste it as a new one, also in another tab |
 | Ctrl+S | Export everything as a preset file |
 | Ctrl+O | Import a preset file or a curve of Tone Trace |
+| Ctrl+Shift+O | Load a factory preset, see below |
 | Ctrl+Tab | Next track |
+
+### Finding a band by frequency
+
+Ctrl+F asks for a frequency, such as 250 or 2.4k. Then it lists all bands with what each of them does there, for example "-6.2 dB from 1: High Pass, 80 Hz, Q 0.71". Those that do the most come first. For a dynamic band you get two numbers, with its own gain and with its target. Enter goes to the band. A bypassed band is listed as if it was heard.
+
+### Factory presets
+
+Ctrl+Shift+O lists the presets that come with the editor. They are starting points for jobs that take a while to set up. One replaces all bands and the output settings, and one Ctrl+Z takes it back.
+
+| Preset | What it does |
+|---|---|
+| Duck Music Under a Voice | A wide dip around 2 kHz in the music while the voice on the sidechain is loud. It is as deep for a voice on one side as for one in the middle. |
+| De-esser | Turns a bell at 6.5 kHz down when its range is louder than usual for the voice |
+| De-esser, Spectral | Takes only what whistles out of an S. It has the latency of linear phase. |
+| Boomy Voice | A low shelf that goes down when the voice comes close to the microphone, and a high pass at 70 Hz |
+| Ringing Tones, Spectral | Turns down whatever rings or whistles, wherever it is. Not for music with clear notes. It has the latency of linear phase. |
+| Mains Hum, 50 Hz and 60 Hz | Notches at the hum and its first seven multiples |
+| Mono Bass | A high pass at 120 Hz for the sides only |
+| Telephone | Only 300 Hz to 3.4 kHz |
+| White Noise to Pink | A fall of 3 dB per octave above 50 Hz |
 
 ### Strength of low and high passes
 

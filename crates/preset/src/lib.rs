@@ -3,6 +3,10 @@
 //!
 //! Presets of ZL Equalizer 2 can be read, too, as far as both equalizers mean the same.
 
+mod factory;
+
+pub use factory::{FACTORY, Factory};
+
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use tonal_alloy_dsp::BAND_COUNT as BANDS;

@@ -559,6 +559,35 @@ public static class Check {
                 Expect("a damaged file: " + told, told.Contains("damaged") && string.Join("|", Rows(root)) == before, log, ref failures);
             } finally { System.IO.Directory.Delete(folder, true); }
 
+            const string find = "Find Band by Frequency";
+            var rowsBefore = string.Join("|", Rows(root));
+            Func<string, IntPtr> opened = title => { var w = IntPtr.Zero; Until("the dialog " + title, () => (w = Window(editor.Id, title)) != IntPtr.Zero ? "" : null); return w; };
+            PostMessage(handle, 0x111, (IntPtr)6004, IntPtr.Zero);
+            var prompt = opened(find);
+            var number = Until("the number", () => AutomationElement.FromHandle(prompt).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)));
+            ((ValuePattern)number.GetCurrentPattern(ValuePattern.Pattern)).SetValue("60");
+            Key(Focus(prompt), 13, false); // Enter
+            var found = IntPtr.Zero;
+            Until("the bands at 60 Hz", () => (found = Window(editor.Id, find)) != IntPtr.Zero && found != prompt ? "" : null);
+            var at60 = Until("the bands", () => { var r = Rows(AutomationElement.FromHandle(found)); return r.Count > 0 ? r : null; });
+            Expect("bands at 60 Hz: " + string.Join(" | ", at60), at60.Count == 2 && at60[0] == "-6.2 dB from 1: High Pass, 80 Hz, Q 0.71" && at60[1] == "0 dB from 2: Bell, 1 kHz, -3.5 dB, Q 12", log, ref failures);
+            Key(Focus(found), down, true);
+            Until("the second band is chosen", () => { foreach (AutomationElement e in AutomationElement.FromHandle(found).FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)))
+                if (((SelectionItemPattern)e.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected) return e.Current.Name.StartsWith("0 dB") ? "" : null; return null; });
+            Key(Focus(found), 13, false); // Enter
+            Until("the band is selected", () => Window(editor.Id, find) == IntPtr.Zero && Value(Find(root, ControlType.Slider, "Frequency")).Contains("1000.000 Hz") ? "" : null);
+            Until("the list has the focus", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            Expect("a band is found by its frequency", true, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6005, IntPtr.Zero);
+            var choose = opened("Factory Presets");
+            var presets = Until("the presets", () => { var r = Rows(AutomationElement.FromHandle(choose)); return r.Count > 0 ? r : null; });
+            Expect("factory presets: " + string.Join(" | ", presets), presets.Count >= 10 && presets[0].StartsWith("Duck Music Under a Voice: "), log, ref failures);
+            Key(Focus(choose), 13, false); // Enter
+            Until("the preset is loaded", () => Rows(root).Count == 1 && Rows(root)[0] == "1: Bell, 2 kHz, 0 dB, Q 0.5, dynamic to -6 dB" && said("Drums: Band 1 Detector Link = Maximum") ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("the preset is undone", () => string.Join("|", Rows(root)) == rowsBefore ? "" : null);
+            Expect("a factory preset is loaded, and undone", true, log, ref failures);
+
             var stops = TabStops(handle);
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane"))
                 && stops.Contains("CheckBox \"Parallel form\"") && stops.Contains("Slider \"Lookahead\"")

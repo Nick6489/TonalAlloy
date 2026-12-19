@@ -805,6 +805,19 @@ impl Page {
         self.focus();
     }
 
+    /// The bands with what each does at a frequency, as lines to choose from.
+    pub fn bands_at(&self, hz: f64) -> Vec<(usize, String)> {
+        self.let_go(true);
+        self.model.borrow().bands_at(hz)
+    }
+
+    /// Goes to a band in the list, if it is still there.
+    pub fn go_to_band(&self, band: usize) {
+        self.list.select(Some(&(self.set.get(), band)));
+        self.show_band(false);
+        self.focus();
+    }
+
     /// Replaces everything by a preset, as one change with undo.
     pub fn import(&self, name: &str, to: &[(usize, f64)]) {
         if self.model.borrow().solo.is_some() {

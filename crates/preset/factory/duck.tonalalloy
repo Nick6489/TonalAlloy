@@ -1,0 +1,25 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Bands": [
+    {
+      "Band": 1,
+      "Type": "Bell",
+      "Frequency": 2000.0,
+      "Q": 0.5,
+      "Dynamics": "On",
+      "Target Gain": -6.0,
+      "Threshold Mode": "Manual",
+      "Threshold": -38.0,
+      "Knee": 8.0,
+      "Attack": 30.0,
+      "Release": 500.0,
+      "Detector Source": "External",
+      "Detector Link": "Maximum",
+      "Detector Filter": "Own",
+      "Detector Type": "High Pass",
+      "Detector Frequency": 150.0,
+      "Detector Slope": "24 dB/oct"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Bands": [
+    {
+      "Band": 1,
+      "Type": "Notch",
+      "Frequency": 50.0,
+      "Q": 12.0
+    },
+    {
+      "Band": 2,
+      "Type": "Notch",
+      "Frequency": 100.0,
+      "Q": 20.0
+    },
+    {
+      "Band": 3,
+      "Type": "Notch",
+      "Frequency": 150.0,
+      "Q": 25.0
+    },
+    {
+      "Band": 4,
+      "Type": "Notch",
+      "Frequency": 200.0,
+      "Q": 25.0
+    },
+    {
+      "Band": 5,
+      "Type": "Notch",
+      "Frequency": 250.0,
+      "Q": 25.0
+    },
+    {
+      "Band": 6,
+      "Type": "Notch",
+      "Frequency": 300.0,
+      "Q": 25.0
+    },
+    {
+      "Band": 7,
+      "Type": "Notch",
+      "Frequency": 350.0,
+      "Q": 25.0
+    },
+    {
+      "Band": 8,
+      "Type": "Notch",
+      "Frequency": 400.0,
+      "Q": 25.0
+    }
+  ]
+}

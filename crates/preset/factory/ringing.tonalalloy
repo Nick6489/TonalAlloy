@@ -1,0 +1,17 @@
+{
+  "format": "Tonal Alloy preset",
+  "version": 1,
+  "Bands": [
+    {
+      "Band": 1,
+      "Type": "Flat Gain",
+      "Dynamics": "On",
+      "Target Gain": -15.0,
+      "Spectral Dynamics": "On",
+      "Spectral Threshold": 6.0,
+      "Spectral Width": 0.12,
+      "Attack": 60.0,
+      "Release": 200.0
+    }
+  ]
+}

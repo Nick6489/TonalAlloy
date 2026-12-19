@@ -2,7 +2,10 @@
 //! What the editor knows and can do, without any window.
 
 use std::time::{Duration, Instant};
-use tonal_alloy_design::{FilterSpec, FilterType, Slope};
+use tonal_alloy_design::{
+    Cascade, Complex, DirectForm, FilterSpec, FilterType, GAIN_RANGE_DB, Response, Slope,
+    db_to_gain, design, design_parallel,
+};
 use tonal_alloy_dsp::Audition;
 use tonal_alloy_protocol::params::*;
 use tonal_alloy_protocol::{Loudness, Track};
@@ -356,6 +359,59 @@ impl Instance {
         (0..BANDS).filter(|b| self.band(*b)[STATE] != OFF).collect()
     }
 
+    /// How many dB a band changes at a frequency: with its own gain, and with its target if it is
+    /// dynamic. As if it was heard, and for a sample rate so high that nothing of it shows.
+    pub fn effect(&self, band: usize, hz: f64) -> (f64, Option<f64>) {
+        const RATE: f64 = 384_000.0;
+        let b = self.band(band);
+        let w = std::f64::consts::TAU * hz / RATE;
+        let is_parallel = self.values[PARALLEL] >= 0.5 && self.values[PHASE] < 0.5;
+        let at = |gain: f64| {
+            let (min, max) = GAIN_RANGE_DB;
+            let spec = FilterSpec {
+                gain_db: (gain * self.values[GAIN_SCALE] / 100.0).clamp(min, max),
+                ..filter_of(&b)
+            };
+            let spec = spec.sanitized();
+            let response = if is_parallel && spec.has_parallel_form() {
+                let added: Cascade<DirectForm> = design_parallel(&spec, RATE);
+                added.response(w) * (db_to_gain(spec.gain_db) - 1.0) + Complex::real(1.0)
+            } else {
+                design::<DirectForm>(&spec, RATE).response(w)
+            };
+            response.db()
+        };
+        let is_dynamic = uses(b[TYPE], b[SLOPE]).gain && b[DYNAMICS] == ON;
+        (at(b[GAIN]), is_dynamic.then(|| at(b[TARGET_GAIN])))
+    }
+
+    /// The bands with what each does at a frequency, as lines to choose from. Those that do the
+    /// most come first, and of those that do nothing the nearest.
+    pub fn bands_at(&self, hz: f64) -> Vec<(usize, String)> {
+        let mut found: Vec<_> = self
+            .bands()
+            .into_iter()
+            .map(|band| {
+                let (own, target) = self.effect(band, hz);
+                let most = own.abs().max(target.unwrap_or(0.0).abs());
+                // what is not even a tenth of a dB counts as nothing
+                let most = if most < 0.05 { 0.0 } else { most };
+                let distance = (self.band(band)[FREQUENCY] / hz).log2().abs();
+                // -inf in the middle of a notch
+                let text = |db: f64| short(db.max(-120.0), 1);
+                let target =
+                    target.map_or(String::new(), |t| format!(", {} at its target", text(t)));
+                let line = format!("{} dB{target} from {}", text(own), self.describe(band));
+                (most, distance, band, line)
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
+        found
+            .into_iter()
+            .map(|(.., band, line)| (band, line))
+            .collect()
+    }
+
     /// The bands that are not in use, in order.
     pub fn free_bands(&self) -> Vec<usize> {
         (0..BANDS).filter(|b| self.band(*b)[STATE] == OFF).collect()
@@ -488,6 +544,18 @@ pub fn band_of(filter: &FilterSpec) -> Band {
     band
 }
 
+/// The filter of a band.
+pub fn filter_of(band: &Band) -> FilterSpec {
+    FilterSpec {
+        kind: FilterType::ALL[band[TYPE] as usize],
+        slope: Slope::ALL[band[SLOPE] as usize],
+        frequency_hz: band[FREQUENCY],
+        gain_db: band[GAIN],
+        q: band[Q],
+        strength: band[STRENGTH] / 100.0,
+    }
+}
+
 /// A band as it starts, switched off.
 pub fn default_band() -> Band {
     std::array::from_fn(|f| param(of_band(0, f)).field.default)
@@ -595,6 +663,44 @@ mod tests {
         }
         i.change("set up", &set_band(band, b));
         i
+    }
+
+    #[test]
+    fn bands_are_found_by_what_they_do_at_a_frequency() {
+        let mut i = with(0, &[(TYPE, 4.0), (FREQUENCY, 80.0)]);
+        for (band, hz, db) in [(1, 1000.0, -6.0), (2, 1400.0, 3.0), (3, 9000.0, 0.0)] {
+            let mut b = new_band();
+            (b[FREQUENCY], b[GAIN]) = (hz, db);
+            i.change("more", &set_band(band, b));
+        }
+        i.change(
+            "held",
+            &[(of_band(3, DYNAMICS), ON), (of_band(3, TARGET_GAIN), -4.0)],
+        );
+        let order = |i: &Instance, hz| i.bands_at(hz).iter().map(|f| f.0).collect::<Vec<_>>();
+        assert_eq!(order(&i, 1000.0), [1, 2, 3, 0]);
+        assert_eq!(order(&i, 40.0)[0], 0);
+        let lines = i.bands_at(9000.0);
+        assert_eq!(
+            lines[0].1,
+            "0 dB, -4 at its target from 4: Bell, 9 kHz, 0 dB, Q 0.71, dynamic to -4 dB"
+        );
+        // at its own frequency a bell has its gain, also scaled and in parallel form
+        for (changes, want) in [
+            (&[][..], -6.0),
+            (&[(GAIN_SCALE, 50.0)], -3.0),
+            (&[(PARALLEL, 1.0)], -3.0),
+        ] {
+            i.change("other", changes);
+            assert!((i.effect(1, 1000.0).0 - want).abs() < 0.01);
+        }
+        // nothing is infinite in the list
+        i.change("notch", &[(of_band(1, TYPE), 5.0)]);
+        assert!(i.bands_at(1000.0)[0].1.starts_with("-120 dB from 2: Notch"));
+        assert_eq!(
+            filter_of(&band_of(&filter_of(&i.band(2)))),
+            filter_of(&i.band(2))
+        );
     }
 
     #[test]
