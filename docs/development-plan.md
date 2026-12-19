@@ -354,12 +354,12 @@ The cost, in nanoseconds per stereo frame on the machine named under Performance
 
 | Workload | Tonal Alloy |
 |---|---|
-| 24 dynamic bells, all moving | 3,400 |
-| The same with relative thresholds | 4,000 |
-| 24 dynamic bells that rest | 750 |
-| 24 dynamic bells at 48 dB per octave, all moving | 11,600 |
+| 24 dynamic bells, all moving | 1,900 |
+| The same with relative thresholds | 2,500 |
+| 24 dynamic bells that rest | 720 |
+| 24 dynamic bells at 48 dB per octave, all moving | 4,200 |
 
-A moving band is designed anew for every sample. The part of the design that only depends on the frequency could be kept, as the reference does. That is for Phase 6, unless it gets in the way before.
+The gain of a moving band is designed anew for every sample. The part of the design that only depends on frequency and Q is kept, as described under [Moving gain](#moving-gain).
 
 - Eight kinds of solo: the range of a band, its detector, and the deltas of a band or of the whole equalizer, each with, without or only of the dynamics. For the last two a copy of the bands runs along, held at their own gain. The reference has the first two.
 - The editor shows how far the dynamics move the gain, and says it on request.

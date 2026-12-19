@@ -106,8 +106,6 @@ The window only shows settings that do something at the moment.
 
 The choice Bypassed in the Dynamics box holds the band at its own gain, while its detector keeps listening.
 
-Dynamic bells and shelves use less CPU when only the gain moves. The gain still follows the detector sample by sample.
-
 ## Build and test
 
 You need a current stable [Rust](https://rustup.rs) toolchain.
