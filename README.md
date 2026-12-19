@@ -14,6 +14,7 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
 - Gentle bells and shelves side by side instead of one after the other, if you want that.
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
+- No latency, unless you ask for a lookahead.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
 
@@ -104,6 +105,12 @@ The window only shows settings that do something at the moment.
 | Detector channels | Which part of that |
 | Detector link | What two channels count together. Sum makes no difference where a sound is panned, Average moves the gain less for panned sound, and with Maximum the louder side counts. Centered sound is the same for all three. |
 | Detector filter | Like Band listens to what the band works on. Own has a type, frequency and Q of its own. |
+
+### Lookahead
+
+A band can only react to a loud sound after it has begun. With the Lookahead slider after Gain scale, the detectors of all bands hear the sound up to 20 ms before the bands work on it, so that the gain has already moved when the sound arrives. A lookahead as long as the attack catches the very beginning.
+
+This delays the output by the same time, also when no band is dynamic and when the equalizer is bypassed. The host is told and moves the other tracks to match. At 0 ms, where it starts, there is no latency at all. The latency changes a moment after the slider has come to rest. In the CLAP version, the host restarts the plugin for that, so automatic thresholds learn anew. The lookahead cannot be automated.
 
 The choice Bypassed in the Dynamics box holds the band at its own gain, while its detector keeps listening.
 

@@ -123,6 +123,7 @@ struct Setup {
     bands: Vec<(usize, Band)>,
     output_db: f64,
     scale: f64,
+    lookahead_ms: f64,
     inverts: bool,
     bypass: bool,
     /// Whether the detectors hear the sidechain.
@@ -140,6 +141,7 @@ impl Setup {
             bands,
             output_db: 0.0,
             scale: 100.0,
+            lookahead_ms: 0.0,
             inverts: false,
             bypass: false,
             is_external: false,
@@ -155,6 +157,9 @@ impl Setup {
 
     fn describe(&self) -> String {
         let mut text = format!("{} Hz, {} ch", self.rate, self.channels);
+        if self.lookahead_ms != 0.0 {
+            text += &format!(", lookahead {} ms", self.lookahead_ms);
+        }
         if (self.output_db, self.scale, self.inverts) != (0.0, 100.0, false) {
             let (db, scale) = (self.output_db, self.scale);
             text += &format!(", output {db}, scale {scale}, inverted {}", self.inverts);
@@ -186,6 +191,7 @@ impl Setup {
             zl.choice("Phase Flip", usize::from(self.inverts), 2)?,
             zl.find("Output Gain", &self.output_db.to_string())?,
             zl.find("Gain Scale", &self.scale.to_string())?,
+            zl.find("Lookahead", &self.lookahead_ms.to_string())?,
             zl.choice("External Side", usize::from(self.is_external), 2)?,
         ];
         for (n, b) in &self.bands {
@@ -241,6 +247,7 @@ impl Setup {
 }
 
 const INPUT_PEAK: f64 = 0.25;
+const LOOKAHEAD_GROUP: &str = "dynamics with lookahead";
 
 /// Numbers that look random and are the same every time.
 struct Random(u64);
@@ -386,6 +393,7 @@ impl Random {
             } else {
                 100.0
             },
+            lookahead_ms: 0.0,
             inverts: self.next() < 0.5,
             bypass: false,
             is_external: false,
@@ -453,6 +461,7 @@ fn translate(zl: &HashMap<String, f64>) -> Values {
     set(OUTPUT_GAIN, "total_output_gain".into());
     set(GAIN_SCALE, "total_gain_scale".into());
     set(INVERT, "total_phase_flip".into());
+    set(LOOKAHEAD, "total_lookahead".into());
     let structure = zl.get("total_filter_structure").copied();
     ours.set(PARALLEL, f64::from(u8::from(structure == Some(2.0))));
     for b in 0..24 {
@@ -508,7 +517,8 @@ struct Outcome {
     exact: f64,
     /// What is left when the settings went through a preset.
     imported: f64,
-    latency: u32,
+    /// Of both, in samples.
+    latency: (u32, u32),
     preset: String,
 }
 
@@ -579,19 +589,20 @@ impl Both {
         };
         let mut reference = sound.clone();
         zl.process_with(&mut reference, Some(&side), &[]);
-        let run = |values: &Values| -> Result<f64> {
+        let run = |values: &Values| -> Result<(f64, u32)> {
             let mut ours = self.ours.instance(rate, channels)?;
             ours.load(values.save())?;
             ours.start();
             ours.process(&mut silence(0.1, rate), &[]);
             let mut result = sound.clone();
             ours.process_with(&mut result, Some(&side), &[]);
-            Ok(left_over(&reference, &result, channels))
+            Ok((left_over(&reference, &result, channels), ours.latency()))
         };
+        let (exact, latency) = run(&translate(&has))?;
         Ok(Outcome {
-            exact: run(&translate(&has))?,
-            imported: run(&imported)?,
-            latency: zl.latency(),
+            exact,
+            imported: run(&imported)?.0,
+            latency: (zl.latency(), latency),
             preset,
         })
     }
@@ -697,11 +708,13 @@ impl Group {
         } else {
             SCALED_LIMIT_DB
         };
-        if outcome.exact > limit || outcome.imported > import_limit || outcome.latency != 0 {
+        let expected = (setup.lookahead_ms / 1000.0 * setup.rate).round() as u32;
+        let is_in_time = outcome.latency == (expected, expected);
+        if outcome.exact > limit || outcome.imported > import_limit || !is_in_time {
             self.failures += 1;
             if self.failures <= 3 {
                 println!(
-                    "FAILED {}: {:.0} dB, imported {:.0} dB, latency {}\n      {}",
+                    "FAILED {}: {:.0} dB, imported {:.0} dB, latency {:?}\n      {}",
                     self.name,
                     outcome.exact,
                     outcome.imported,
@@ -994,6 +1007,7 @@ fn run() -> Result<usize> {
         ),
         ("dynamics with RMS", 60, 2, false, true, host::BLOCK, 0),
         ("dynamics that learn", 60, 2, true, false, 1, 0),
+        (LOOKAHEAD_GROUP, 100, 2, false, false, host::BLOCK, 0),
         (
             "dynamics, parallel form",
             100,
@@ -1013,6 +1027,9 @@ fn run() -> Result<usize> {
         for _ in 0..count {
             let mut setup = random.dynamic_setup(channels, follows, has_rms);
             (setup.block, setup.structure) = (block, structure);
+            if name == LOOKAHEAD_GROUP {
+                setup.lookahead_ms = random.between(0.1, 20.0, 10.0);
+            }
             let outcome = both.compare(&setup, &mut random)?;
             if shrinks && outcome.exact > -100.0 && group.failures < 4 {
                 let least = both.shrink(&setup, -100.0)?;

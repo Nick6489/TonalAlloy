@@ -3,6 +3,7 @@
 
 use crate::params::{self, COUNT, Values, of_band, param};
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{
     Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Link,
@@ -42,6 +43,53 @@ impl Movement {
     pub fn get(&self, band: usize) -> f64 {
         f64::from(f32::from_bits(self.0[band].load(Relaxed)))
     }
+}
+
+/// The latency the host counts on while the plugin runs. It only changes together with the delay:
+/// when the host restarts the plugin, or through [`change`](Self::change). The audio thread does
+/// not use this.
+#[derive(Default)]
+pub struct Latency(Mutex<Option<(f64, u32)>>);
+
+impl Latency {
+    /// Takes note that the plugin runs, at a sample rate, or no longer does.
+    pub fn set(&self, running: Option<(f64, &Engine)>) {
+        let running = running.map(|(rate, engine)| (rate, engine.equalizer.latency() as u32));
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = running;
+    }
+
+    /// In samples, if the plugin runs.
+    pub fn get(&self) -> Option<u32> {
+        let running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        running.map(|(_, samples)| samples)
+    }
+
+    /// Takes the latency that the settings ask for, if it is another one, and returns it. The
+    /// caller brings it to the engine and to the host.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn change(&self, values: &Values) -> Option<u32> {
+        let wanted = self.wanted(values)?;
+        if let Some((_, samples)) = &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            *samples = wanted;
+        }
+        Some(wanted)
+    }
+
+    /// What the settings would make of it, if that is something else.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn wanted(&self, values: &Values) -> Option<u32> {
+        let (rate, samples) = (*self.0.lock().unwrap_or_else(PoisonError::into_inner))?;
+        Some(latency_of(values, rate)).filter(|wanted| *wanted != samples)
+    }
+}
+
+/// The latency in samples that these settings make.
+pub fn latency_of(values: &Values, sample_rate: f64) -> u32 {
+    in_samples(values.get(params::LOOKAHEAD), sample_rate)
+}
+
+fn in_samples(ms: f64, sample_rate: f64) -> u32 {
+    (ms / 1000.0 * sample_rate).round() as u32
 }
 
 /// The sidechain of one block of the host. A copy, because hosts may put it anywhere in memory.
@@ -85,13 +133,15 @@ pub struct Engine {
 impl Engine {
     /// `max_frames` is the longest block the host has announced.
     pub fn new(sample_rate: f64, max_frames: usize, values: &Values) -> Self {
+        let most = in_samples(param(params::LOOKAHEAD).legal(f64::INFINITY), sample_rate);
         let mut engine = Self {
             side: SideInput {
                 sound: std::array::from_fn(|_| vec![0.0; max_frames]),
                 channels: 0,
                 at: 0,
             },
-            equalizer: Equalizer::new(sample_rate, Smoothing::default()),
+            equalizer: Equalizer::new(sample_rate, Smoothing::default())
+                .with_lookahead(latency_of(values, sample_rate) as usize, most as usize),
             values: std::array::from_fn(|i| param(i).field.default),
             changed: [false; BAND_COUNT],
             soloed: None,
@@ -107,6 +157,11 @@ impl Engine {
         for i in 0..COUNT {
             self.apply(i, values.get(i));
         }
+    }
+
+    /// Changes the latency while the sound goes on, for hosts that do not restart the plugin.
+    pub fn set_latency(&mut self, samples: u32) {
+        self.equalizer.set_lookahead(samples as usize);
     }
 
     /// Hears something instead of the equalizer, or not.
@@ -360,6 +415,48 @@ mod tests {
         assert!((level(Some(0.0), 3) - 1.0).abs() < 1e-9);
         // without a sidechain it hears nothing, least of all the track
         assert!((level(None, 3) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_latency_is_what_is_reported_until_a_restart() {
+        let values = Values::default();
+        let latency = Latency::default();
+        assert_eq!((latency.get(), latency.wanted(&values)), (None, None));
+        values.set(params::LOOKAHEAD, 5.0);
+        let start = || {
+            let engine = Engine::new(48_000.0, 0, &values);
+            latency.set(Some((48_000.0, &engine)));
+            engine
+        };
+        let place = |engine: &mut Engine| {
+            engine.follow(&values);
+            let mut sound = vec![0.0; 2000];
+            sound[0] = 1.0;
+            engine.process(&mut [&mut sound]);
+            sound.iter().position(|x| *x == 1.0)
+        };
+        let mut engine = start();
+        assert_eq!((latency.get(), latency.wanted(&values)), (Some(240), None));
+        assert_eq!(place(&mut engine), Some(240));
+        values.set(params::LOOKAHEAD, 10.0);
+        assert_eq!(latency.get(), Some(240));
+        assert_eq!(latency.wanted(&values), Some(480));
+        assert_eq!(place(&mut engine), Some(240));
+        // or until both change together
+        assert_eq!(latency.change(&values), Some(480));
+        assert_eq!((latency.get(), latency.wanted(&values)), (Some(480), None));
+        engine.set_latency(480);
+        engine.process(&mut [&mut vec![0.0; 4800]]);
+        assert_eq!(place(&mut engine), Some(480));
+        assert_eq!(latency.change(&values), None);
+        values.set(params::LOOKAHEAD, 20.0);
+        // also when nothing is processed but the sound passes
+        values.set(params::BYPASS, 1.0);
+        let mut engine = start();
+        assert_eq!((latency.get(), latency.wanted(&values)), (Some(960), None));
+        assert_eq!(place(&mut engine), Some(960));
+        latency.set(None);
+        assert_eq!((latency.get(), latency.wanted(&values)), (None, None));
     }
 
     /// From a saved state to the sound, in both sample formats.

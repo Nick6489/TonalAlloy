@@ -30,6 +30,39 @@ pub trait Target: Send + Sync + 'static {
     fn movement(&self, band: usize) -> f64;
     /// Passes an edit to the host.
     fn edit(&self, edit: Edit);
+    /// The latency that the settings ask for, if it is not the one the plugin runs with.
+    fn new_latency(&self) -> Option<u32>;
+    /// Gives the plugin that latency, together with the host.
+    fn restart(&self);
+}
+
+/// How long a new latency has to stay the same before the host is asked to restart the plugin.
+/// A slider on its way would interrupt the sound again and again.
+const SETTLED: Duration = Duration::from_millis(300);
+
+/// Looks after the latency. It asks once for each new one: a host that does not want to is left
+/// alone, and the plugin keeps the latency it has.
+#[derive(Default)]
+struct Restart {
+    wanted: Option<(u32, Instant)>,
+    has_asked: bool,
+}
+
+impl Restart {
+    fn look(&mut self, target: &dyn Target) {
+        let wanted = target.new_latency();
+        if wanted != self.wanted.map(|(samples, _)| samples) {
+            self.wanted = wanted.map(|samples| (samples, Instant::now()));
+            self.has_asked = false;
+        }
+        if let Some((_, since)) = self.wanted
+            && !self.has_asked
+            && since.elapsed() >= SETTLED
+        {
+            self.has_asked = true;
+            target.restart();
+        }
+    }
 }
 
 /// How often both directions are looked after.
@@ -63,12 +96,14 @@ impl Link {
         let thread = std::thread::Builder::new()
             .name("Tonal Alloy editor link".into())
             .spawn(move || {
+                let mut restart = Restart::default();
                 while !stopped.load(Relaxed) {
                     if let Ok(connection) = connect() {
-                        serve(connection, &*target, instance, &stopped);
+                        serve(connection, &*target, instance, &stopped, &mut restart);
                     }
                     let again = Instant::now() + RETRY;
                     while !stopped.load(Relaxed) && Instant::now() < again {
+                        restart.look(&*target);
                         sleep(TICK);
                     }
                 }
@@ -96,10 +131,16 @@ impl Drop for Link {
     }
 }
 
-fn serve(mut connection: Connection, target: &dyn Target, instance: u64, stop: &AtomicBool) {
+fn serve(
+    mut connection: Connection,
+    target: &dyn Target,
+    instance: u64,
+    stop: &AtomicBool,
+    restart: &mut Restart,
+) {
     let mut held = Vec::new();
     // an error ends the connection, and the caller tries again
-    let _ = talk(&mut connection, target, instance, stop, &mut held);
+    let _ = talk(&mut connection, target, instance, stop, restart, &mut held);
     // the editor can no longer let go of what it holds
     for id in held {
         target.edit(Edit::End { id });
@@ -113,6 +154,7 @@ fn talk(
     target: &dyn Target,
     instance: u64,
     stop: &AtomicBool,
+    restart: &mut Restart,
     held: &mut Vec<u32>,
 ) -> io::Result<()> {
     connection.send(&Message::Hello {
@@ -143,6 +185,7 @@ fn talk(
                 _ => {}
             }
         }
+        restart.look(target);
         let now = Instant::now();
         if target.blocks() != blocks {
             blocks = target.blocks();
@@ -232,6 +275,8 @@ mod tests {
         edits: Mutex<Vec<Edit>>,
         solo: Mutex<Option<Audition>>,
         movement: Mutex<f64>,
+        new_latency: Mutex<Option<u32>>,
+        restarts: AtomicU64,
     }
 
     impl Target for Plugin {
@@ -257,6 +302,12 @@ mod tests {
         fn edit(&self, edit: Edit) {
             self.edits.lock().unwrap().push(edit);
         }
+        fn new_latency(&self) -> Option<u32> {
+            *self.new_latency.lock().unwrap()
+        }
+        fn restart(&self) {
+            self.restarts.fetch_add(1, Relaxed);
+        }
     }
 
     fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
@@ -268,6 +319,35 @@ mod tests {
             assert!(Instant::now() < end, "{what}");
             sleep(Duration::from_millis(1));
         }
+    }
+
+    /// With or without an editor, once for each latency that stays, and not on the way there.
+    #[test]
+    fn a_new_latency_asks_for_one_restart() {
+        let plugin = Arc::new(Plugin::default());
+        let nobody = || Err(io::ErrorKind::NotFound.into());
+        let _link = Link::with(plugin.clone(), nobody).unwrap();
+        let asked = || plugin.restarts.load(Relaxed);
+        let set = |samples| *plugin.new_latency.lock().unwrap() = samples;
+        let start = Instant::now();
+        for samples in 1..=20 {
+            set(Some(samples));
+            sleep(Duration::from_millis(25));
+        }
+        // unless this machine stood still for longer than it takes to settle
+        assert!(asked() == 0 || start.elapsed() > Duration::from_millis(700));
+        let before = asked();
+        until("no restart", || (asked() == before + 1).then_some(()));
+        // the host does not react
+        sleep(2 * SETTLED);
+        assert_eq!(asked(), before + 1);
+        // it does, and later there is another one
+        set(None);
+        sleep(Duration::from_millis(100));
+        set(Some(20));
+        until("no second restart", || {
+            (asked() == before + 2).then_some(())
+        });
     }
 
     /// Accepts the instance as the editor does, and waits for its first values.

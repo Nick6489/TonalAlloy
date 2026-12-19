@@ -104,6 +104,7 @@ Somebody may be working in a host with Tonal Alloy open while you test.
 
 - REAPER 7.86 ignores the sidechain port of a CLAP if its flags about 64-bit support differ from those of the main port.
 - REAPER 7.86 turns the whole effect off with a CLAP parameter marked as bypass, and refuses to turn it on again when the plugin reports it. Ours is therefore not marked.
+- REAPER 7.86 does not restart a VST3 that reports a new latency. It only asks for the number, so the delay has to change while the plugin runs. A CLAP is restarted.
 - ZL Equalizer 2 has to be built from the pinned commit for comparisons. Released versions before 1.5 sound different and have other threshold settings.
 - A detector that listens to one channel reads 3 dB less than one that hears the same sound in both.
 

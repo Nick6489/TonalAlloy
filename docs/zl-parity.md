@@ -12,7 +12,7 @@ Tonal Alloy is based on ZL Equalizer 2. This page says where the two sound the s
 
 ## The same
 
-Measured on 18 December 2026, and the parallel form on 19 December, worst case of each group:
+Measured on 18 December 2026, and the parallel form and lookahead on 19 December, worst case of each group:
 
 | Compared | Setups | What is left |
 |---|---|---|
@@ -22,6 +22,7 @@ Measured on 18 December 2026, and the parallel form on 19 December, worst case o
 | Random setups, mono | 100 | -100 dB |
 | Random setups with a gain scale | 100 | -135 dB |
 | ZL Equalizer 2 in state variable form | 60 | -187 dB |
+| Dynamics with a lookahead, random setups | 100 | -197 dB, with the same latency |
 | Parallel form, each type at each slope | 77 | -263 dB |
 | Parallel form, random setups, stereo | 150 | -186 dB |
 | Parallel form, random setups, mono | 60 | -156 dB |

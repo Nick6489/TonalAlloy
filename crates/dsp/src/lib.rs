@@ -10,6 +10,7 @@
 //! and are never clipped.
 
 mod band;
+mod delay;
 mod dynamics;
 mod equalizer;
 mod filter;

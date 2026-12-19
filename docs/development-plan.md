@@ -330,7 +330,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 701 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 702 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
@@ -369,9 +369,10 @@ The gain of a moving band is designed anew for every sample. The part of the des
 
 - The parallel form of the reference. A band that goes from one form to the other fades out, moves and fades in again, as it does when it changes channels.
 
+- A lookahead of up to 20 ms, as in the reference. It delays the sound but not the detectors. 0 ms is the default and has no latency.
+
+The latency is reported in both formats, and only changes once the slider has rested for 0.3 seconds. CLAP lets it change only when the host restarts the plugin, so the plugin asks for that. A VST3 changes its delay with a crossfade and tells the host, because REAPER 7.86 does not restart it.
+
 Still missing from Phase 3: the pass scale.
 
-Next, in this order:
-
-1. Lookahead for the dynamics, asked for by a user. It delays the sound but not the detectors, and is the first thing here that has latency, so it brings what is needed to report latency to the host in both formats. 0 ms stays the default and has no latency.
-2. Phase 4: the phase as a setting, with minimum phase as the default. It uses the same reporting.
+Next is Phase 4: the phase as a setting, with minimum phase as the default. It uses the same reporting of latency.

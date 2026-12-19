@@ -41,8 +41,8 @@ pub fn write(values: &Values) -> String {
     root.insert("format".into(), FORMAT.into());
     root.insert("version".into(), VERSION.into());
     for i in (0..of_band(0, 0)).filter(|i| *i != BYPASS) {
-        // newer than the format: without it, older editors have nothing to report
-        if i != PARALLEL || values[i] != OFF {
+        // newer than the format: without them, older editors have nothing to report
+        if i < PARALLEL || values[i] != param(i).field.default {
             insert(&mut root, param(i), values[i]);
         }
     }
@@ -220,10 +220,11 @@ const ZL_BAND: [(&str, usize); 26] = [
     ("side_freq", DETECTOR_FREQUENCY),
     ("side_q", DETECTOR_Q),
 ];
-const ZL_GLOBAL: [(&str, usize); 3] = [
+const ZL_GLOBAL: [(&str, usize); 4] = [
     ("total_output_gain", OUTPUT_GAIN),
     ("total_gain_scale", GAIN_SCALE),
     ("total_phase_flip", INVERT),
+    ("total_lookahead", LOOKAHEAD),
 ];
 
 fn read_zl(state: &Value) -> Result<Preset, String> {

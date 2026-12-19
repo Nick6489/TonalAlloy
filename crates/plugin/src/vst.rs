@@ -8,13 +8,13 @@
 //! this file rely on.
 #![allow(non_snake_case, clippy::undocumented_unsafe_blocks)]
 
-use crate::engine::{Engine, Movement, Solo};
+use crate::engine::{Engine, Latency, Movement, Solo, latency_of};
 use crate::params::{BYPASS, COUNT, Param, Values, index_of, param};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::slice;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use tonal_alloy_dsp::BAND_COUNT;
 #[cfg(windows)]
@@ -43,6 +43,13 @@ struct Shared {
     track: Mutex<Track>,
     solo: Solo,
     movement: Movement,
+    latency: Latency,
+    /// The same for the audio thread. REAPER 7.86 asks for a new latency, but does not restart the
+    /// plugin for it as other hosts do, so the delay has to change while the sound goes on.
+    delay: AtomicU32,
+    /// Whether the latency is to be changed.
+    #[cfg(windows)]
+    wants_restart: AtomicBool,
     /// What the editor did, for the thread of the user interface to pass on.
     #[cfg(windows)]
     edits: Mutex<Vec<Edit>>,
@@ -211,6 +218,10 @@ impl IComponentTrait for Component {
             let frames = self.max_frames.get() as usize;
             Engine::new(self.sample_rate.get(), frames, &self.shared.values)
         });
+        let running = engine.as_ref().map(|e| (self.sample_rate.get(), e));
+        self.shared.latency.set(running);
+        let delay = self.shared.latency.get().unwrap_or(0);
+        self.shared.delay.store(delay, Relaxed);
         self.shared.is_active.store(active != 0, Relaxed);
         #[cfg(windows)]
         if active != 0 {
@@ -295,7 +306,10 @@ impl IAudioProcessorTrait for Component {
     }
 
     unsafe fn getLatencySamples(&self) -> uint32 {
-        0
+        let shared = &self.shared;
+        // before the start, what it will be
+        let next = || latency_of(&shared.values, self.sample_rate.get());
+        shared.latency.get().unwrap_or_else(next)
     }
 
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
@@ -322,6 +336,7 @@ impl IAudioProcessorTrait for Component {
         self.shared.blocks.fetch_add(1, Relaxed);
         engine.follow(&self.shared.values);
         engine.solo(self.shared.solo.get());
+        engine.set_latency(self.shared.delay.load(Relaxed));
         unsafe {
             if data.symbolicSampleSize == SymbolicSampleSizes_::kSample64 as int32 {
                 listen(engine, data, |bus| bus.__field0.channelBuffers64);
@@ -499,7 +514,10 @@ impl IEditControllerTrait for Component {
         info.stepCount = p.steps() as int32;
         info.defaultNormalizedValue = p.to_normalized(p.field.default);
         info.unitId = p.band.map_or(kRootUnitId, |b| b as int32 + 1);
-        info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as int32;
+        info.flags = 0;
+        if p.is_automatable() {
+            info.flags |= ParameterInfo_::ParameterFlags_::kCanAutomate as int32;
+        }
         if p.steps() > 1 {
             info.flags |= ParameterInfo_::ParameterFlags_::kIsList as int32;
         }
@@ -590,8 +608,9 @@ impl Shared {
     /// Takes over a value on the side of the user interface.
     fn show(&self, index: usize, plain: f64) {
         self.shown.set(index, plain);
-        // an inactive processor would not hear of it, and the state is saved from its values
-        if !self.is_active.load(Relaxed) {
+        // an inactive processor would not hear of it, and the state is saved from its values. What
+        // is not automated has no other source, and not every host passes it to the processor
+        if !self.is_active.load(Relaxed) || !param(index).is_automatable() {
             self.values.set(index, plain);
         }
     }
@@ -760,6 +779,22 @@ mod view {
         fn edit(&self, edit: Edit) {
             let edits = self.edits.lock();
             edits.unwrap_or_else(PoisonError::into_inner).push(edit);
+            self.wake();
+        }
+
+        fn new_latency(&self) -> Option<u32> {
+            self.latency.wanted(&self.values)
+        }
+
+        fn restart(&self) {
+            self.wants_restart.store(true, Relaxed);
+            self.wake();
+        }
+    }
+
+    impl Shared {
+        /// Lets the thread of the user interface look at what there is to do.
+        fn wake(&self) {
             let waker = self.waker.lock();
             if let Some(waker) = *waker.unwrap_or_else(PoisonError::into_inner) {
                 waker.wake();
@@ -773,6 +808,7 @@ mod view {
             let messenger = Messenger::new(move || {
                 if let Some(this) = this.upgrade() {
                     this.pass_on_edits();
+                    this.pass_on_restart();
                 }
             });
             *self
@@ -811,6 +847,19 @@ mod view {
                         Edit::End { .. } => handler.endEdit(id),
                     };
                 }
+            }
+        }
+
+        /// Changes the latency, and lets the host ask for it.
+        fn pass_on_restart(&self) {
+            let shared = &self.shared;
+            let handler = self.handler.borrow().clone();
+            if shared.wants_restart.swap(false, Relaxed)
+                && let Some(handler) = handler
+                && let Some(samples) = shared.latency.change(&shared.values)
+            {
+                shared.delay.store(samples, Relaxed);
+                unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as int32) };
             }
         }
 

@@ -201,7 +201,7 @@ pub struct Page {
     /// How far the dynamics move the gain, for the eye.
     moved_label: StaticText,
     /// Settings of the whole equalizer, by index.
-    output: [(usize, ExactSlider); 2],
+    output: [(usize, ExactSlider); 3],
     switches: [(usize, CheckBox); 3],
     /// The parameters the user holds, with the time of the last change.
     held: RefCell<HashMap<usize, Instant>>,
@@ -488,8 +488,19 @@ impl Page {
             steps: SCALE_STEPS,
             detent: Some(100.0),
         };
-        let output = [(OUTPUT_GAIN, output_gain), (GAIN_SCALE, scale)]
-            .map(|(index, look)| (index, slider(&form, &panel, index, &look)));
+        let lookahead = Look {
+            name: "Lookahead".into(),
+            resolution: 0.01,
+            precision: 2,
+            steps: RMS_STEPS,
+            detent: None,
+        };
+        let output = [
+            (OUTPUT_GAIN, output_gain),
+            (GAIN_SCALE, scale),
+            (LOOKAHEAD, lookahead),
+        ]
+        .map(|(index, look)| (index, slider(&form, &panel, index, &look)));
         let parallel = form.check_box("Pa&rallel form");
         let invert = form.check_box("Invert &polarity");
         let bypass_all = form.check_box("Byp&ass equalizer");

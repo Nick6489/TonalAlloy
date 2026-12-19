@@ -32,6 +32,7 @@ A preset is a text file in [JSON](https://www.json.org), encoded in UTF-8, with 
 | Gain Scale | -100 to 200, in percent |
 | Invert Polarity | Off, On |
 | Parallel Form | Off, On. Tonal Alloy leaves it out when it is off, because the first versions do not know it. |
+| Lookahead | 0 to 20, in ms. The same holds for 0. |
 | Bands | A list of the bands in use, in any order |
 
 Each band:
@@ -76,7 +77,7 @@ Each band:
 
 ## Presets of ZL Equalizer 2
 
-ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The settings of each band and its dynamics mean the same in both, and so do the output gain, gain scale, polarity and parallel form. The external sidechain is one switch there, and becomes the detector source of every dynamic band.
+ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The settings of each band and its dynamics mean the same in both, and so do the output gain, gain scale, polarity, parallel form and lookahead. The external sidechain is one switch there, and becomes the detector source of every dynamic band.
 
 These have no equivalent yet. The import reports them where they change the sound:
 

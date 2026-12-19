@@ -5,7 +5,8 @@
 use std::f64::consts::TAU;
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{
-    BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Link, Smoothing, Threshold,
+    Audition, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Link, Smoothing,
+    Threshold,
 };
 
 const FS: f64 = 48_000.0;
@@ -91,6 +92,63 @@ fn the_result_does_not_depend_on_the_block_size() {
     }
 }
 
+/// With a lookahead, the sound comes later and the detector does not: the same as delayed sound with
+/// the original as its sidechain.
+#[test]
+fn a_lookahead_delays_the_sound_and_not_the_detector() {
+    const AHEAD: usize = 333;
+    let (l, r) = (noise(3, 40_000), noise(4, 40_000));
+    let late = |x: &[f64]| [&vec![0.0; AHEAD][..], &x[..x.len() - AHEAD]].concat();
+    for (is_parallel, solo) in [
+        (false, None),
+        (true, None),
+        (false, Some(Audition::AllDynamics)),
+        (false, Some(Audition::Range(0))),
+    ] {
+        let new = |is_external| {
+            let settings = Dynamics {
+                is_external,
+                is_relative: true,
+                rms_ms: 4.0,
+                ..dynamics()
+            };
+            let mut eq = equalizer_in(is_parallel, BELL, settings);
+            eq.set_solo(solo);
+            eq
+        };
+        let mut ahead = new(false).with_lookahead(AHEAD, 2 * AHEAD);
+        assert_eq!(ahead.latency(), AHEAD);
+        ahead.settle();
+        let (mut a, mut b) = (l.clone(), r.clone());
+        for (a, b) in a.chunks_mut(700).zip(b.chunks_mut(700)) {
+            ahead.process(&mut [a, b]);
+        }
+        let mut plain = new(true);
+        plain.settle();
+        assert_eq!(plain.latency(), 0);
+        let (mut c, mut d) = (late(&l), late(&r));
+        plain.process_with_side(&mut [&mut c, &mut d], &[&l, &r]);
+        assert!(a == c && b == d, "{is_parallel} {solo:?}");
+        // changed while the sound goes on, it ends up the same
+        let mut changed = new(false).with_lookahead(0, AHEAD);
+        changed.settle();
+        changed.set_lookahead(AHEAD);
+        let (mut c, mut d) = (l.clone(), r.clone());
+        for (c, d) in c.chunks_mut(700).zip(d.chunks_mut(700)) {
+            changed.process(&mut [c, d]);
+        }
+        let far = a[39_000..].iter().zip(&c[39_000..]);
+        let far = far.fold(0.0f64, |m, (a, c)| m.max((a - c).abs()));
+        // the bands still know the sound from before the change, which dies away
+        assert!(far < 1e-12, "{far:e}");
+        // and it forgets
+        ahead.settle();
+        let mut rest = [0.0; AHEAD];
+        ahead.process(&mut [&mut rest]);
+        assert_eq!(rest, [0.0; AHEAD]);
+    }
+}
+
 #[test]
 fn bypassed_dynamics_are_a_static_band_to_the_last_bit() {
     let sound = noise(5, 20_000);
@@ -134,7 +192,7 @@ fn click_db(is_parallel: bool, change: impl Fn(&mut Eq)) -> f64 {
         frequency_hz: 150.0,
         ..BELL
     };
-    let mut eq = equalizer_in(is_parallel, spec, settings);
+    let mut eq = equalizer_in(is_parallel, spec, settings).with_lookahead(240, 960);
     let sine: Vec<f64> = (0..144_000)
         .map(|i| 0.5 * (TAU * 100.0 * f64::from(i) / FS).sin())
         .collect();
@@ -235,6 +293,16 @@ fn check_clicks(is_parallel: bool) {
         (
             "detector channels",
             click_db(&dynamic(|d| d.channels = ChannelMode::Side)),
+        ),
+        ("longer lookahead", click_db(&|eq| eq.set_lookahead(960))),
+        ("shorter lookahead", click_db(&|eq| eq.set_lookahead(0))),
+        (
+            "lookahead that changes twice",
+            click_db(&|eq| {
+                eq.set_lookahead(960);
+                eq.process(&mut [&mut [0.0; 0]]);
+                eq.set_lookahead(100);
+            }),
         ),
     ] {
         assert!(

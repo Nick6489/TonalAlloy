@@ -404,6 +404,11 @@ public static class Check {
             PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
             Until("the parallel form is undone", () => said("Drums: Parallel Form = Off") && Value(parallel) == " = Off" ? "" : null);
             Expect("the parallel form is switched on, and undone", true, log, ref failures);
+            ((ValuePattern)Find(root, ControlType.Slider, "Lookahead").GetCurrentPattern(ValuePattern.Pattern)).SetValue("2.5");
+            Until("the plugin hears of the lookahead", () => said("Drums: Lookahead = 2.50") ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("the lookahead is undone", () => said("Drums: Lookahead = 0.00") ? "" : null);
+            Expect("the lookahead is set, and undone", true, log, ref failures);
 
             var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tonal-alloy-check-" + Process.GetCurrentProcess().Id);
             System.IO.Directory.CreateDirectory(folder);
@@ -471,7 +476,7 @@ public static class Check {
 
             var stops = TabStops(handle);
             Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane"))
-                && stops.Contains("CheckBox \"Parallel form\""), log, ref failures);
+                && stops.Contains("CheckBox \"Parallel form\"") && stops.Contains("Slider \"Lookahead\""), log, ref failures);
             Press(handle, "Add band");
             Until("the button adds a band", () => Rows(root).Count == 3 ? "" : null);
             KeyWith(handle, f6, false, false, "solo of the new band", () => last() == "Drums: solo Range(2)");

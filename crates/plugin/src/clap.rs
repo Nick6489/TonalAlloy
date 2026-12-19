@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The CLAP side.
 
-use crate::engine::{Engine, Movement, Solo};
+use crate::engine::{Engine, Latency, Movement, Solo};
 use crate::params::{COUNT, Values, index_of, param};
 use clack_extensions::audio_ports::*;
+use clack_extensions::latency::{HostLatency, PluginLatency, PluginLatencyImpl};
 use clack_extensions::params::*;
 use clack_extensions::state::{PluginState, PluginStateImpl};
 use clack_extensions::track_info::{
@@ -42,6 +43,7 @@ struct Core {
     track: Mutex<Track>,
     solo: Solo,
     movement: Movement,
+    latency: Latency,
 }
 
 const BEGIN: u8 = 1;
@@ -53,6 +55,8 @@ impl<'a> PluginShared<'a> for Shared<'a> {}
 pub struct MainThread<'a> {
     host: HostMainThreadHandle<'a>,
     shared: &'a Shared<'a>,
+    /// The latency the host knows of.
+    told: std::cell::Cell<u32>,
     /// Declared before anything it uses, so that it ends first.
     #[cfg(windows)]
     link: std::cell::RefCell<Option<crate::link::Link>>,
@@ -70,6 +74,7 @@ impl Plugin for Shell {
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _: Option<&Shared>) {
         builder
             .register::<PluginAudioPorts>()
+            .register::<PluginLatency>()
             .register::<PluginParams>()
             .register::<PluginState>()
             .register::<PluginTrackInfo>();
@@ -98,6 +103,7 @@ impl DefaultPluginFactory for Shell {
                 track: Mutex::default(),
                 solo: Solo::default(),
                 movement: Movement::default(),
+                latency: Latency::default(),
             }),
             host,
         })
@@ -110,6 +116,7 @@ impl DefaultPluginFactory for Shell {
         Ok(MainThread {
             host,
             shared,
+            told: 0.into(),
             #[cfg(windows)]
             link: None.into(),
             #[cfg(windows)]
@@ -193,16 +200,22 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         #[cfg(windows)]
         // without a link everything but the editor works
         let _ = main.link_up();
-        #[cfg(not(windows))]
-        let _ = main;
-        Ok(Self {
-            shared,
-            engine: Engine::new(
-                config.sample_rate,
-                config.max_frames_count as usize,
-                &shared.core.values,
-            ),
-        })
+        let frames = config.max_frames_count as usize;
+        let engine = Engine::new(config.sample_rate, frames, &shared.core.values);
+        let latency = &shared.core.latency;
+        latency.set(Some((config.sample_rate, &engine)));
+        // CLAP allows the latency to change here and nowhere else
+        let now = latency.get().unwrap_or(0);
+        if main.told.replace(now) != now
+            && let Some(host) = main.host.get_extension::<HostLatency>()
+        {
+            host.changed(&main.host);
+        }
+        Ok(Self { shared, engine })
+    }
+
+    fn deactivate(self, _: &MainThread<'a>) {
+        self.shared.core.latency.set(None);
     }
 
     fn process(
@@ -339,7 +352,10 @@ impl PluginMainThreadParams for MainThread<'_> {
         let p = param(index);
         // The bypass is not marked as such: REAPER 7.86 then switches the whole effect off with it,
         // and refuses to switch it on again when the plugin says so.
-        let mut flags = ParamInfoFlags::IS_AUTOMATABLE;
+        let mut flags = ParamInfoFlags::empty();
+        if p.is_automatable() {
+            flags |= ParamInfoFlags::IS_AUTOMATABLE;
+        }
         if p.steps() > 0 {
             flags |= ParamInfoFlags::IS_STEPPED | ParamInfoFlags::IS_ENUM;
         }
@@ -422,6 +438,12 @@ impl MainThread<'_> {
     }
 }
 
+impl PluginLatencyImpl for MainThread<'_> {
+    fn get(&self) -> u32 {
+        self.shared.core.latency.get().unwrap_or(self.told.get())
+    }
+}
+
 impl PluginTrackInfoImpl for MainThread<'_> {
     fn changed(&self) {
         self.read_track();
@@ -469,6 +491,14 @@ mod gui {
             if let Some(params) = self.host.get_extension::<HostParams>() {
                 params.request_flush(&self.host);
             }
+        }
+
+        fn new_latency(&self) -> Option<u32> {
+            self.core.latency.wanted(&self.core.values)
+        }
+
+        fn restart(&self) {
+            self.host.request_restart();
         }
     }
 

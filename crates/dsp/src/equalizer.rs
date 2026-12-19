@@ -4,6 +4,7 @@
 //! All bands together: routing, overall gain, polarity and bypass.
 
 use crate::band::{Band, BandState, fade_curve};
+use crate::delay::Delay;
 use crate::dynamics::{Detector, Dynamics, DynamicsState};
 use crate::filter::CHUNK;
 use crate::smooth::{Glide, Ramp, Smoothing};
@@ -71,6 +72,8 @@ struct Slot<R> {
 /// Memory is allocated when it is created and never again.
 pub struct Equalizer<R> {
     slots: Vec<Slot<R>>,
+    /// Holds back what the bands work on, but not what the detectors hear.
+    lookahead: Delay,
     /// What to hear instead.
     soloed: Option<Audition>,
     solo: Solo<R>,
@@ -112,6 +115,7 @@ impl<R: Realization> Equalizer<R> {
                     wanted: place,
                 })
                 .collect(),
+            lookahead: Delay::new(0, 0, 1.0),
             soloed: None,
             solo: Solo::new(sample_rate, smoothing),
             gain_scale: 1.0,
@@ -122,6 +126,26 @@ impl<R: Realization> Equalizer<R> {
             sample_rate,
             smoothing,
         }
+    }
+
+    /// Lets the detectors hear everything this many samples before the bands work on it. The output
+    /// comes later by as much, also when the equalizer is bypassed. It can be changed later, up to
+    /// `most`. This allocates memory.
+    #[must_use]
+    pub fn with_lookahead(mut self, samples: usize, most: usize) -> Self {
+        let fade = self.smoothing.fade * self.sample_rate;
+        self.lookahead = Delay::new(samples, most, fade);
+        self
+    }
+
+    /// Changes the lookahead, with a crossfade.
+    pub fn set_lookahead(&mut self, samples: usize) {
+        self.lookahead.go(samples);
+    }
+
+    /// How many samples the output comes after the input.
+    pub fn latency(&self) -> usize {
+        self.lookahead.samples()
     }
 
     /// Sets everything about one band. A band that changes channels, or goes from parallel form
@@ -263,6 +287,7 @@ impl<R: Realization> Equalizer<R> {
             slot.each(Band::settle);
             slot.detector.settle();
         }
+        self.lookahead.settle();
         self.solo.settle();
         self.output_db = Glide::at(self.output_db.target(), self.smoothing.path);
         self.polarity = Ramp::at(self.polarity.target());
@@ -308,10 +333,6 @@ impl<R: Realization> Equalizer<R> {
                 .fold(CHUNK.min(len - start), usize::min)
                 .max(1);
             let mut piece = io.each_mut().map(|c| &mut c[start..start + n]);
-            let mut dry = [[0.0; CHUNK]; C];
-            for (dry, wet) in dry.iter_mut().zip(&piece) {
-                dry[..n].copy_from_slice(wet);
-            }
             let is_heard = self.slots.iter().any(|s| !s.detector.is_idle());
             let mut external = None;
             if is_heard {
@@ -325,9 +346,16 @@ impl<R: Realization> Equalizer<R> {
             }
             let inner = is_heard.then(|| {
                 let mut sound = [[0.0; CHUNK]; 2];
-                sound[..C].copy_from_slice(&dry);
+                for (sound, io) in sound.iter_mut().zip(&piece) {
+                    sound[..n].copy_from_slice(io);
+                }
                 Side::new(sound, C, n)
             });
+            self.lookahead.run(&mut piece);
+            let mut dry = [[0.0; CHUNK]; C];
+            for (dry, wet) in dry.iter_mut().zip(&piece) {
+                dry[..n].copy_from_slice(wet);
+            }
             let heard = self.solo.heard();
             if self.solo.take_fresh() {
                 let needs_held = heard.is_some_and(Audition::needs_held);
