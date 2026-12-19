@@ -2,7 +2,7 @@
 
 **Precision Dynamic Equalization.**
 
-Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, mastering, restoration and broadcasting, with a native, fully accessible interface. It is written in Rust and based on the filter design of [ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer).
+Tonal Alloy is a parametric and dynamic equalizer plugin for mixing, mastering, restoration and broadcasting, with a native, fully accessible interface. It is written in Rust and based on the filter design of [ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer).
 
 Tonal Alloy runs on Windows, as VST3 and CLAP, with an editor of its own. macOS and Linux are not supported yet.
 
@@ -15,7 +15,9 @@ Tonal Alloy needs 64-bit Windows 10 or 11, and a host for VST3 or CLAP plugins, 
 3. Open the file and follow the installer. It puts the plugins where hosts look for them, together with the editor, the factory presets and, if you use it, the [script for JAWS](#jaws).
 4. Start your host and let it scan for new plugins.
 
-**Windows will warn you about an unknown publisher.** The files are not signed yet, because a certificate costs money every year. SmartScreen may say "Windows protected your PC": choose More info, and then Run anyway. The question whether the installer may make changes names the publisher as unknown, too. Only go on if the file is from the address above.
+The script for JAWS and the presets for VST3 are set up for the user who runs the installer. Every other user opens **Tonal Alloy User Setup** in the Start menu once. Open it, too, if you install JAWS later, or to remove the script.
+
+**Windows will warn you about an unknown publisher.** The files are not signed yet, because a certificate costs money every year. SmartScreen may say "Windows protected your PC": choose More info, and then Run anyway. The question whether the installer may make changes names the publisher as unknown, too. With Smart App Control, Windows may refuse to open the file at all. Only go on if the file is from the address above. The notes of each release contain its SHA-256, to compare.
 
 To update, install the newer version over the old one. To remove Tonal Alloy, use Installed apps in the Windows settings. Your projects and your own presets stay.
 
@@ -141,7 +143,7 @@ To match the sound of one recording to another, use [Tone Trace](https://github.
 
 With JAWS, Up Arrow and Down Arrow on a slider speak the value before the key. Left, Right, Page Up and Page Down speak the right one. JAWS reads its own memory of the slider there before it is up to date, which a program cannot change. NVDA is not affected.
 
-A small script fixes it, for this editor only. The installer offers it when it finds JAWS, and you should leave it on. If you get JAWS later, run the installer again. To add the script by hand:
+A small script fixes it, for this editor only. The installer offers it when it finds JAWS, and you should leave it on. If you get JAWS later, or for another user, open Tonal Alloy User Setup in the Start menu. A new version of JAWS has to be started once before. To add the script by hand:
 
 1. Copy `Tonal Alloy Editor.jss` from [jaws](jaws) to your JAWS settings: `%APPDATA%\Freedom Scientific\JAWS\<version>\Settings\<language>`, for example `2027\Settings\enu`.
 2. Start JAWS and the editor, press Insert+0 to open the script, and Ctrl+S to compile it.
