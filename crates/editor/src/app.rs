@@ -260,7 +260,9 @@ impl App {
                     "Precision Dynamic Equalization.\n\nFilter design based on ZL Equalizer 2 \
                      by zsliu98. Not affiliated with ZL Audio.",
                 )
-                .copyright("Copyright (C) 2026 Tonal Alloy contributors. License: AGPL-3.0-only.")
+                .copyright(
+                    "Copyright (C) 2026 Nick Giannak III and contributors. License: AGPL-3.0-only.",
+                )
                 .website("https://github.com/Nick6489/TonalAlloy")
                 .show(),
             _ => {

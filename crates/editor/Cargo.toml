@@ -26,6 +26,7 @@ wxdragon = { version = "0.9.25", default-features = false }
 
 [build-dependencies]
 embed-manifest = "1.5.1"
+embed-resource = "3.0.12"
 
 [lints]
 workspace = true

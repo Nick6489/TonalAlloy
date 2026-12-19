@@ -16,7 +16,7 @@ mod window;
 use tonal_alloy_protocol::params;
 
 const NAME: &str = "Tonal Alloy";
-const VENDOR: &str = "Tonal Alloy contributors";
+const VENDOR: &str = "Nick Giannak III and contributors";
 const URL: &str = "https://github.com/Nick6489/TonalAlloy";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 

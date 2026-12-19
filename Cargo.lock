@@ -1483,6 +1483,7 @@ version = "0.1.0"
 dependencies = [
  "doorbell",
  "embed-manifest",
+ "embed-resource",
  "exact-slider",
  "prismer",
  "quiet-list",
