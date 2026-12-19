@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Static bands in linear phase: the same curve as otherwise, without turning any phase.
+//! Bands in linear phase: the same curve as otherwise, without turning any phase.
 //!
 //! The input is cut into overlapping segments that fade into each other. Each one is filtered by a
 //! symmetric kernel through a fast Fourier transform, long enough that nothing wraps around, and
 //! the results are added up. While the bands rest this is one exact filter. When they change, the
 //! segments fade from the old curve to the new one, so nothing needs to be smoothed.
+//!
+//! The gain of a dynamic band is the same for a whole segment: what its detector wanted during that
+//! time, weighted like the sound. It is not late, but fast movements become rounder, and begin
+//! before the sound that causes them.
 //!
 //! The curves have no phase, so the order of the bands does not matter except between left or right
 //! and mid or side. All of them together are one real 2 by 2 matrix for each frequency.
@@ -20,23 +24,48 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 use tonal_alloy_design::{FilterSpec, design_factors};
 
+/// A band as it is asked for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Setting {
+    pub(crate) spec: FilterSpec,
+    pub(crate) mode: ChannelMode,
+    /// The gain at position 1 of its detector, in dB, if it is dynamic.
+    pub(crate) target_db: Option<f64>,
+}
+
 /// A band as it is heard. `None` changes nothing.
-pub(crate) type Setting = Option<(FilterSpec, ChannelMode)>;
+type Drawn = Option<(FilterSpec, ChannelMode)>;
+
+/// A smaller movement of the gain, in dB, is not worth a new curve. It is an error of -99 dB.
+const STILL_DB: f64 = 1e-4;
 
 /// What a stage gives.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Role {
     /// The sound after all bands.
     All,
+    /// The same with every dynamic band held at its own gain.
+    Held,
     /// Only what one band changes, where it is among the others.
-    Delta(usize),
+    Delta(usize, Part),
+}
+
+/// Which part of what a band changes.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Part {
+    Whole,
+    /// What its dynamics do.
+    Moving,
+    /// What it would do without them.
+    Fixed,
 }
 
 /// How many pieces the time between two segments has for the jobs: one for the curve of each band,
-/// one to combine them, two for each of four kernels, one for each input and output channel. The
+/// one for a band without its dynamics, one to combine them, two for each of four kernels, one for each input and output channel. The
 /// rest is reserve.
 const SLOTS: usize = 40;
-const COMBINE: usize = BAND_COUNT;
+const FIXED: usize = BAND_COUNT;
+const COMBINE: usize = FIXED + 1;
 const KERNELS: usize = COMBINE + 1;
 const INPUTS: usize = KERNELS + 8;
 const OUTPUTS: usize = INPUTS + 2;
@@ -56,12 +85,20 @@ struct Stage {
     window: Vec<f64>,
     /// How a kernel ends, from its middle outwards.
     taper: Vec<f64>,
-    asked: [Setting; BAND_COUNT],
+    asked: [Option<Setting>; BAND_COUNT],
     /// What was asked for when the jobs began.
-    taken: [Setting; BAND_COUNT],
+    taken: [Drawn; BAND_COUNT],
     /// What `curves` contains.
-    known: [Setting; BAND_COUNT],
+    known: [Drawn; BAND_COUNT],
     curves: Vec<Vec<f64>>,
+    /// The same for the band of a delta, held at its own gain.
+    fixed_taken: Drawn,
+    fixed_known: Drawn,
+    fixed: Vec<f64>,
+    /// Where the detectors were during the newest segment, like `recent`.
+    positions: Vec<Vec<f64>>,
+    /// Where they were on average during the segment being worked on.
+    position: [f64; BAND_COUNT],
     is_new: bool,
     /// The product of the curves in each channel mode.
     groups: [Vec<f64>; 5],
@@ -138,6 +175,11 @@ impl Stage {
             taken: [None; BAND_COUNT],
             known: [None; BAND_COUNT],
             curves: (0..BAND_COUNT).map(|_| vec![1.0; half + 1]).collect(),
+            fixed_taken: None,
+            fixed_known: None,
+            fixed: vec![1.0; half + 1],
+            positions: (0..BAND_COUNT).map(|_| zeros(segment)).collect(),
+            position: [0.0; BAND_COUNT],
             is_new: true,
             groups: std::array::from_fn(|_| zeros(half + 1)),
             matrix: std::array::from_fn(|_| zeros(half + 1)),
@@ -167,6 +209,8 @@ impl Stage {
             x.fill(0.0);
         }
         self.sum.iter_mut().for_each(|x| x.fill(0.0));
+        self.positions.iter_mut().for_each(|x| x.fill(0.0));
+        self.position = [0.0; BAND_COUNT];
         // a kernel may have been half done
         self.is_new = true;
         (self.at, self.to, self.newest, self.time, self.slot) = (0, 0, 0, 0, 0);
@@ -186,6 +230,8 @@ impl Stage {
         copy(&mut self.recent, &other.recent);
         copy(&mut self.segment, &other.segment);
         copy(&mut self.sum, &other.sum);
+        copy(&mut self.positions, &other.positions);
+        self.position = other.position;
         for (to, from) in self.spectra.iter_mut().zip(&other.spectra) {
             to.copy_from_slice(from);
         }
@@ -198,7 +244,12 @@ impl Stage {
         (self.time, self.slot) = (other.time, other.slot);
     }
 
-    fn run<const C: usize>(&mut self, io: &mut [&mut [f64]; C]) {
+    /// `positions` says where the detector of a band is at each of these samples.
+    fn run<'p, const C: usize>(
+        &mut self,
+        io: &mut [&mut [f64]; C],
+        positions: impl Fn(usize) -> Option<&'p [f64]>,
+    ) {
         if self.channels != C {
             self.channels = C;
             self.reset();
@@ -233,6 +284,15 @@ impl Stage {
                     *io = std::mem::take(sum);
                 }
             }
+            for (band, asked) in self.asked.iter().enumerate() {
+                if asked.is_some_and(|a| a.target_db.is_some()) {
+                    let to = &mut self.positions[band][self.newest..self.newest + count];
+                    match positions(band) {
+                        Some(from) => to.copy_from_slice(&from[done..done + count]),
+                        None => to.fill(0.0),
+                    }
+                }
+            }
             done += count;
             self.time += count;
             self.newest = (self.newest + count) % self.recent[0].len();
@@ -253,14 +313,65 @@ impl Stage {
                 *to = x * w;
             }
         }
+        for (band, asked) in self.asked.iter().enumerate() {
+            if asked.is_some_and(|a| a.target_db.is_some()) {
+                let (late, early) = self.positions[band].split_at(self.newest);
+                let weighted = early.iter().chain(late).zip(&self.window);
+                // the weights of a segment add up to one hop
+                self.position[band] = weighted.map(|(p, w)| p * w).sum::<f64>() / self.hop as f64;
+            }
+        }
+    }
+
+    /// Decides on the curves for the segment being worked on.
+    fn take_settings(&mut self) {
+        let at_rest = |asked: Setting| (asked.spec, asked.mode);
+        for band in 0..BAND_COUNT {
+            let asked = self.asked[band];
+            let mut now = asked.map(at_rest);
+            if let (Some((spec, mode)), Some(target)) = (&mut now, asked.and_then(|a| a.target_db))
+                && self.role != Role::Held
+            {
+                spec.gain_db += self.position[band] * (target - spec.gain_db);
+                if let Some((old, old_mode)) = self.known[band] {
+                    let is_still = (old.gain_db - spec.gain_db).abs() < STILL_DB;
+                    let gain_db = old.gain_db;
+                    if is_still && *mode == old_mode && old == (FilterSpec { gain_db, ..*spec }) {
+                        spec.gain_db = gain_db;
+                    }
+                }
+            }
+            self.taken[band] = now;
+        }
+        if let Role::Delta(band, _) = self.role {
+            self.fixed_taken = self.asked[band].map(at_rest);
+        }
     }
 
     fn work_on(&mut self, slot: usize) {
         if slot == 0 {
-            self.taken = self.asked;
+            self.take_settings();
         }
-        if slot < COMBINE {
-            self.draw(slot);
+        if slot < FIXED {
+            let (known, curve) = (&mut self.known[slot], &mut self.curves[slot]);
+            self.is_new |= draw(
+                self.taken[slot],
+                known,
+                curve,
+                &self.sines,
+                self.sample_rate,
+            );
+        } else if slot == FIXED {
+            if matches!(self.role, Role::Delta(..)) {
+                let (known, curve) = (&mut self.fixed_known, &mut self.fixed);
+                self.is_new |= draw(
+                    self.fixed_taken,
+                    known,
+                    curve,
+                    &self.sines,
+                    self.sample_rate,
+                );
+            }
         } else if slot == COMBINE {
             if self.is_new {
                 self.combine();
@@ -287,25 +398,6 @@ impl Stage {
         }
     }
 
-    /// The curve of a band, if it has changed.
-    fn draw(&mut self, band: usize) {
-        let wanted = self.taken[band];
-        if wanted == self.known[band] {
-            return;
-        }
-        self.known[band] = wanted;
-        self.is_new = true;
-        let curve = &mut self.curves[band];
-        curve.fill(1.0);
-        let Some((spec, _)) = wanted else { return };
-        for section in design_factors(&spec, self.sample_rate).sections() {
-            for (power, sine) in curve.iter_mut().zip(&self.sines) {
-                *power *= section.power(*sine);
-            }
-        }
-        curve.iter_mut().for_each(|x| *x = x.sqrt());
-    }
-
     /// All curves as one matrix.
     fn combine(&mut self) {
         let (known, is_mono) = (self.known, self.channels == 1);
@@ -321,8 +413,8 @@ impl Stage {
             let Some(at) = place(band) else { continue };
             // a delta is about what comes before its band
             let is_in = match self.role {
-                Role::All => true,
-                Role::Delta(of) => place(of).is_some_and(|of| at < of),
+                Role::All | Role::Held => true,
+                Role::Delta(of, _) => place(of).is_some_and(|of| at < of),
             };
             if is_in {
                 for (g, x) in self.groups[at.0].iter_mut().zip(&self.curves[band]) {
@@ -335,8 +427,12 @@ impl Stage {
             let (m, s) = (0.5 * (mid[k] + side[k]), 0.5 * (mid[k] - side[k]));
             let (l, r) = (both[k] * left[k], both[k] * right[k]);
             let mut all = [m * l, s * r, s * l, m * r];
-            if let Role::Delta(of) = self.role {
-                let x = self.curves[of][k] - 1.0;
+            if let Role::Delta(of, part) = self.role {
+                let x = match part {
+                    Part::Whole => self.curves[of][k] - 1.0,
+                    Part::Moving => self.curves[of][k] - self.fixed[k],
+                    Part::Fixed => self.fixed[k] - 1.0,
+                };
                 let [ll, rl, lr, rr] = all.map(|g| g * x);
                 let half_sum = [0.5 * (ll + lr), 0.5 * (rl + rr)];
                 let half_difference = [0.5 * (ll - lr), 0.5 * (rl - rr)];
@@ -429,6 +525,30 @@ impl Stage {
     }
 }
 
+/// Draws the curve of a band, if it has changed. Returns whether it has.
+fn draw(
+    wanted: Drawn,
+    known: &mut Drawn,
+    curve: &mut [f64],
+    sines: &[f64],
+    sample_rate: f64,
+) -> bool {
+    if wanted == *known {
+        return false;
+    }
+    *known = wanted;
+    curve.fill(1.0);
+    if let Some((spec, _)) = wanted {
+        for section in design_factors(&spec, sample_rate).sections() {
+            for (power, sine) in curve.iter_mut().zip(sines) {
+                *power *= section.power(*sine);
+            }
+        }
+        curve.iter_mut().for_each(|x| *x = x.sqrt());
+    }
+    true
+}
+
 /// Everything that linear phase needs, for one length of its kernels. It takes some megabytes and
 /// milliseconds to make, so that is nothing for an audio thread.
 pub struct LinearPhase {
@@ -479,9 +599,16 @@ impl LinearPhase {
         self.solo.settle();
     }
 
-    pub(crate) fn ask(&mut self, band: usize, setting: Setting) {
-        self.main.asked[band] = setting;
-        self.aside.asked[band] = setting;
+    pub(crate) fn ask(&mut self, band: usize, setting: Option<Setting>) {
+        let is_dynamic = |s: Option<Setting>| s.is_some_and(|s| s.target_db.is_some());
+        for stage in [&mut self.main, &mut self.aside] {
+            if is_dynamic(setting) && !is_dynamic(stage.asked[band]) {
+                // where it was when it was last dynamic
+                stage.positions[band].fill(0.0);
+                stage.position[band] = 0.0;
+            }
+            stage.asked[band] = setting;
+        }
     }
 
     /// Gets the second stage ready, before the first one runs.
@@ -492,7 +619,10 @@ impl LinearPhase {
         self.aside_role = role;
         match role {
             // it goes on from the same past, so that the difference of the two starts at nothing
-            Some(Role::All) => self.aside.copy_from(&self.main),
+            Some(Role::Held) => {
+                self.aside.copy_from(&self.main);
+                self.aside.role = Role::Held;
+            }
             Some(role) => {
                 self.aside.role = role;
                 self.aside.reset();
@@ -501,11 +631,19 @@ impl LinearPhase {
         }
     }
 
-    pub(crate) fn run_main<const C: usize>(&mut self, io: &mut [&mut [f64]; C]) {
-        self.main.run(io);
+    pub(crate) fn run_main<'p, const C: usize>(
+        &mut self,
+        io: &mut [&mut [f64]; C],
+        positions: impl Fn(usize) -> Option<&'p [f64]>,
+    ) {
+        self.main.run(io, positions);
     }
 
-    pub(crate) fn run_aside<const C: usize>(&mut self, io: &mut [&mut [f64]; C]) {
-        self.aside.run(io);
+    pub(crate) fn run_aside<'p, const C: usize>(
+        &mut self,
+        io: &mut [&mut [f64]; C],
+        positions: impl Fn(usize) -> Option<&'p [f64]>,
+    ) {
+        self.aside.run(io, positions);
     }
 }

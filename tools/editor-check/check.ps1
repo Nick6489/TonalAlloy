@@ -417,8 +417,18 @@ public static class Check {
             Until("the resolution appears", () => hasResolution() && !parallel.Current.IsEnabled ? "" : null);
             Expect("the focus stays on the phase", Stop(Focus(handle)) == "ComboBox \"Phase\"", log, ref failures);
             Expect("the resolution is " + Chosen(root, "Linear phase resolution"), Chosen(root, "Linear phase resolution") == "Medium", log, ref failures);
+            const string experiment = "Linear phase for dynamic bands (experimental)";
+            for (int i = 0; i < 3 && Stop(Focus(handle)) != "CheckBox \"" + experiment + "\""; i++) {
+                var from = Focus(handle); Key(from, 9, false);
+                Until("Tab", () => { var w = Focus(handle); return w != from && w != IntPtr.Zero ? "" : null; });
+            }
+            Key(Focus(handle), 32, true); // Space
+            Until("the plugin hears of the experiment", () => said("Drums: Linear Phase Dynamics = On") ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
-            Until("linear phase is undone", () => said("Drums: Phase = Minimum") && !hasResolution() && parallel.Current.IsEnabled ? "" : null);
+            Until("the experiment is undone", () => said("Drums: Linear Phase Dynamics = Off") ? "" : null);
+            Expect("dynamic bands in linear phase are an experiment, and undone", true, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("linear phase is undone", () => said("Drums: Phase = Minimum") && !hasResolution() && Find(root, ControlType.CheckBox, experiment) == null && parallel.Current.IsEnabled ? "" : null);
             Expect("linear phase with its resolution, and undone", true, log, ref failures);
             ((ValuePattern)Find(root, ControlType.Slider, "Lookahead").GetCurrentPattern(ValuePattern.Pattern)).SetValue("2.5");
             Until("the plugin hears of the lookahead", () => said("Drums: Lookahead = 2.50") ? "" : null);

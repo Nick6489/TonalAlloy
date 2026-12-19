@@ -202,8 +202,8 @@ pub struct Page {
     moved_label: StaticText,
     /// Settings of the whole equalizer, by index.
     output: [(usize, ExactSlider); 3],
-    switches: [(usize, CheckBox); 3],
-    /// The phase, and its resolution, which is only shown for linear phase.
+    switches: [(usize, CheckBox); 4],
+    /// The phase, and its resolution, which is only shown for linear phase, as is the last switch.
     phase: [(usize, StaticText, Choice); 2],
     /// The parameters the user holds, with the time of the last change.
     held: RefCell<HashMap<usize, Instant>>,
@@ -507,6 +507,7 @@ impl Page {
             let (label, control) = hidden_choice(&form, &panel, index);
             (index, label, control)
         });
+        let linear_dynamics = form.check_box("Linear phase for dynamic bands (experimental)");
         let parallel = form.check_box("Pa&rallel form");
         let invert = form.check_box("Invert &polarity");
         let bypass_all = form.check_box("Byp&ass equalizer");
@@ -540,7 +541,12 @@ impl Page {
             solo,
             moved_label,
             output,
-            switches: [(PARALLEL, parallel), (INVERT, invert), (BYPASS, bypass_all)],
+            switches: [
+                (PARALLEL, parallel),
+                (INVERT, invert),
+                (BYPASS, bypass_all),
+                (LINEAR_DYNAMICS, linear_dynamics),
+            ],
             phase,
             held: RefCell::default(),
             recent: RefCell::default(),
@@ -966,11 +972,13 @@ impl Page {
         // in linear phase there is no parallel form
         enable(&self.switches[0].1, !is_linear);
         let (_, label, control) = &self.phase[1];
+        let (_, dynamics) = &self.switches[3];
         if control.is_shown() != is_linear {
             // a hidden control cannot keep the focus
-            let lost = !is_linear && control.has_focus();
+            let lost = !is_linear && (control.has_focus() || dynamics.has_focus());
             label.show(is_linear);
             control.show(is_linear);
+            dynamics.show(is_linear);
             self.panel.layout();
             if lost {
                 self.phase[0].2.set_focus();

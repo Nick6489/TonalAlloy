@@ -166,6 +166,63 @@ fn bench_linear(name: &str, half: usize) {
     }
 }
 
+/// Dynamic bells in linear phase, whose gains all move.
+fn bench_linear_dynamic(name: &str, half: usize) {
+    let linear = Box::new(LinearPhase::new(half, 48_000.0));
+    let mut eq = Equalizer::<DirectForm>::new(48_000.0, Smoothing::default())
+        .with_linear_phase(Some(linear));
+    eq.set_linear_dynamics(true);
+    for i in 0..24 {
+        let spec = FilterSpec {
+            frequency_hz: 300.0 * (1.0 + 0.3 * i as f64),
+            gain_db: 3.0,
+            q: 1.0,
+            ..FilterSpec::default()
+        };
+        let dynamics = Dynamics {
+            state: DynamicsState::On,
+            target_db: -6.0,
+            threshold: Threshold::Manual(-40.0),
+            attack_ms: 5.0,
+            release_ms: 50.0,
+            filter: FilterSpec {
+                kind: FilterType::BandPass,
+                ..spec
+            },
+            ..Dynamics::default()
+        };
+        eq.set_band(i, spec, BandState::On, ChannelMode::Stereo);
+        eq.set_dynamics(i, dynamics);
+    }
+    eq.settle();
+    let (mut seed, mut total) = (1u64, 0.0);
+    let mut times: Vec<f64> = (0..20_000)
+        .map(|n| {
+            let level = if n % 400 < 200 { 0.2 } else { 0.002 };
+            let mut l = [0.0; 64];
+            for x in &mut l {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                *x = ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * level;
+            }
+            let mut r = l;
+            let start = Instant::now();
+            eq.process(&mut [&mut l, &mut r]);
+            let time = start.elapsed().as_secs_f64() * 1e6;
+            total += time;
+            black_box((l, r));
+            time
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    let long = times[times.len() - 40];
+    println!(
+        "{name:28} {:9.2} ns/frame, longest block {long:.0} of 1333 µs, moving",
+        total * 1000.0 / (64.0 * 20_000.0)
+    );
+}
+
 fn main() {
     bench_dynamic("24 bells, moving", Slope::Db12, 24, -40.0, false, false);
     bench_dynamic(
@@ -207,6 +264,13 @@ fn main() {
         ("24 bells, linear, very high", 16_384),
     ] {
         bench_linear(name, half);
+    }
+    for (name, half) in [
+        ("24 dynamic, linear, low", 2048),
+        ("24 dynamic, linear, medium", 4096),
+        ("24 dynamic, linear, very high", 16_384),
+    ] {
+        bench_linear_dynamic(name, half);
     }
     if std::env::args().any(|a| a == "dynamic") {
         return;

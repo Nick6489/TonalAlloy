@@ -35,6 +35,7 @@ A preset is a text file in [JSON](https://www.json.org), encoded in UTF-8, with 
 | Lookahead | 0 to 20, in ms. The same holds for 0. |
 | Phase | Minimum, Linear. The same holds for Minimum. |
 | Linear Phase Resolution | Low, Medium, High, Very High. The same holds for Medium. |
+| Linear Phase Dynamics | Off, On. The same holds for Off. This is an experiment, and may lose its meaning. |
 | Bands | A list of the bands in use, in any order |
 
 Each band:

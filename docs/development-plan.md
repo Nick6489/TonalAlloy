@@ -330,7 +330,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 704 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 705 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
@@ -378,6 +378,7 @@ Still missing from Phase 3: the pass scale.
 Phase 4 so far:
 
 - Linear phase for bands without dynamics, in four resolutions. Minimum phase, without latency, is the default.
+- The same for bands with dynamics, as an experiment with a switch of its own, which is off at first.
 
 It does not correct the minimum phase filters as the reference does, but filters with symmetric kernels made from the curves of the bands. The sound is cut into segments of an eighth of the kernel's length, which overlap by half and fade into each other. Each is filtered with enough room that nothing wraps around. So a band that rests is one exact filter, and one that changes fades by itself. The target is the curve of our own minimum phase filters and not the analog one, so that switching changes the phase and nothing else. Left, right, mid and side bands are one matrix and need no second pass.
 
@@ -385,7 +386,17 @@ The work for each segment is spread over fixed samples. 24 bands take 205 ns per
 
 Kernels that are level for half of their length and then fade were the most accurate of five shapes tried, among those without a sharp end.
 
-Next, in this order:
+### The experiment with dynamic bands
 
-1. Linear phase for bands with dynamics, at the shorter resolutions. The engine can already take a new curve for every segment. The gain then moves in steps of one segment that fade into each other, so short attacks become slower: how much has to be measured against minimum phase. It may be released as an experiment, and is then called that in the editor and the documentation.
-2. Matched phase with little latency, if it is worth having beside the two.
+The detectors work as always, for every sample. Each segment gets one gain in dB: the average of what the detector wanted during it, weighted with the window of the segment. So the gain is not late, but as blurred as a segment is long, to both sides. `cargo run --release -p tonal-alloy-dsp --example linear_dynamics` measures it, and the README has the figures for the attack:
+
+- The way back takes as long as in minimum phase, within 5 ms, for a release of 200 ms.
+- On steady sound a dynamic band is the static band at the gain it has reached, to 8 millionths of the peak.
+- Before a hit, a dynamic band is not louder than a static one in linear phase. For a kick with +9 dB at 100 Hz and Q 4 it is 21 dB below the hit at Medium and 32 at Low, against 18 and 23 for a static band. That sound comes from the filter, and not from the gain that moves.
+- All deltas stay exact, also those of one band's dynamics.
+
+24 dynamic bells that all move take 1,260 ns per frame at Medium and 1,420 at Very High. That is less than the 1,900 in minimum phase, because they get a new curve for each segment and not for each sample.
+
+Open questions before it can stop being an experiment: whether people hear the difference in music, and whether Very High should be allowed for it. Pro-Q 4 stops at its resolution High, which has less latency than ours.
+
+Next: matched phase with little latency, if it is worth having beside the two, then what is missing from Phases 2 and 3.

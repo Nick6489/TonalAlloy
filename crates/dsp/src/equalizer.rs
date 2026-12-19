@@ -7,7 +7,7 @@ use crate::band::{Band, BandState, fade_curve};
 use crate::delay::Delay;
 use crate::dynamics::{Detector, Dynamics, DynamicsState};
 use crate::filter::CHUNK;
-use crate::linear::{LinearPhase, Role};
+use crate::linear::{LinearPhase, Part, Role, Setting};
 use crate::smooth::{Glide, Ramp, Smoothing};
 use crate::solo::{self, Audition, Solo};
 use tonal_alloy_design::{FilterSpec, GAIN_RANGE_DB, Realization, db_to_gain};
@@ -77,7 +77,7 @@ struct Slot<R> {
 /// the same result in another order. Within a group, and on a mono signal, they run by number.
 ///
 /// In linear phase, all bands without dynamics follow after those with dynamics, as one filter.
-/// There is no parallel form then.
+/// If that is asked for, those with dynamics are part of it, too. There is no parallel form then.
 ///
 /// In parallel form, gentle bells and shelves come before all that. Each of them works on the
 /// input, and what they add is summed.
@@ -88,6 +88,8 @@ pub struct Equalizer<R> {
     /// Holds back what the bands work on, but not what the detectors hear.
     lookahead: Delay,
     linear: Option<Box<LinearPhase>>,
+    /// Whether dynamic bands are in linear phase, too.
+    moves_linear: bool,
     /// What comes instead of `linear` as soon as the output is silent.
     next_linear: Option<Option<Box<LinearPhase>>>,
     /// What it replaced, until somebody takes it away.
@@ -139,6 +141,7 @@ impl<R: Realization> Equalizer<R> {
                 .collect(),
             lookahead: Delay::new(0, 0, 1.0),
             linear: None,
+            moves_linear: false,
             next_linear: None,
             old_linear: None,
             level: Ramp::at(1.0),
@@ -197,6 +200,14 @@ impl<R: Realization> Equalizer<R> {
             .go_over(0.0, self.smoothing.fade * self.sample_rate);
     }
 
+    /// While there is linear phase, uses it for bands with dynamics, too. Their gain then changes
+    /// from segment to segment instead of with every sample, so fast movements become rounder.
+    pub fn set_linear_dynamics(&mut self, is_linear: bool) {
+        if std::mem::replace(&mut self.moves_linear, is_linear) != is_linear {
+            (0..BAND_COUNT).for_each(|index| self.move_band(index));
+        }
+    }
+
     /// Whether [`set_linear_phase`](Self::set_linear_phase) can be called.
     pub fn can_change_phase(&self) -> bool {
         self.next_linear.is_none() && self.old_linear.is_none()
@@ -252,7 +263,7 @@ impl<R: Realization> Equalizer<R> {
     fn find_form(&mut self, index: usize) {
         let slot = &mut self.slots[index];
         slot.wanted.form = match &self.linear {
-            Some(_) if slot.is_dynamic() => Form::Series,
+            Some(_) if slot.is_dynamic() && !self.moves_linear => Form::Series,
             Some(_) => Form::Linear,
             None if self.is_parallel && slot.spec.has_parallel_form() => Form::Parallel,
             None => Form::Series,
@@ -321,7 +332,7 @@ impl<R: Realization> Equalizer<R> {
     /// If there is no such band.
     pub fn movement(&self, index: usize) -> f64 {
         let slot = &self.slots[index];
-        if slot.band.is_idle() || slot.positions.is_none() {
+        if slot.is_unused() || slot.positions.is_none() {
             return 0.0;
         }
         let range = GAIN_RANGE_DB;
@@ -516,37 +527,49 @@ impl<R: Realization> Equalizer<R> {
         let n = io[0].len();
         for (index, slot) in self.slots.iter().enumerate() {
             let is_here = slot.place.form == Form::Linear && slot.state == BandState::On;
-            let setting = is_here.then(|| (slot.scaled(self.gain_scale), slot.place.mode));
+            let range = GAIN_RANGE_DB;
+            let target = (slot.dynamics.target_db * self.gain_scale).clamp(range.0, range.1);
+            let setting = is_here.then(|| Setting {
+                spec: slot.scaled(self.gain_scale),
+                mode: slot.place.mode,
+                target_db: slot.is_dynamic().then_some(target),
+            });
             linear.ask(index, setting);
         }
         let heard = self.solo.heard();
         let role = heard.and_then(|heard| match heard {
-            Audition::Band(band) | Audition::BandStatic(band)
-                if self.slots[band].place.form == Form::Linear =>
-            {
-                Some(Role::Delta(band))
+            Audition::AllDynamics | Audition::AllStatic => Some(Role::Held),
+            _ => {
+                let band = heard.band()?;
+                let part = match heard {
+                    Audition::Band(_) => Part::Whole,
+                    Audition::BandDynamics(_) => Part::Moving,
+                    Audition::BandStatic(_) => Part::Fixed,
+                    _ => return None,
+                };
+                let is_linear = self.slots[band].place.form == Form::Linear;
+                is_linear.then_some(Role::Delta(band, part))
             }
-            Audition::AllDynamics | Audition::AllStatic => Some(Role::All),
-            _ => None,
         });
         linear.prepare_aside(role);
         let mut aside = *dry;
         match role {
-            Some(Role::Delta(_)) => {
+            Some(Role::Delta(..)) => {
                 for (aside, io) in aside.iter_mut().zip(&*io) {
                     aside[..n].copy_from_slice(io);
                 }
             }
-            Some(Role::All) => {
+            Some(_) => {
                 let mut held = aside.each_mut().map(|c| &mut c[..n]);
                 let mut unused = [[0.0; CHUNK]; 2];
                 run_chain(&mut self.slots, &mut held, Which::Held, None, &mut unused);
             }
             None => {}
         }
-        linear.run_main(io);
+        let positions = |band: usize| self.slots[band].positions.as_ref().map(|p| &p[..n]);
+        linear.run_main(io, positions);
         if role.is_some() {
-            linear.run_aside(&mut aside.each_mut().map(|c| &mut c[..n]));
+            linear.run_aside(&mut aside.each_mut().map(|c| &mut c[..n]), positions);
         }
         let early = *dry;
         linear.dry.run(&mut dry.each_mut().map(|c| &mut c[..n]));
@@ -805,6 +828,12 @@ impl<R: Realization> Slot<R> {
         self.dynamics.state != DynamicsState::Off && self.spec.kind.has_gain()
     }
 
+    /// Whether nothing works for this band.
+    fn is_unused(&self) -> bool {
+        let is_linear = self.place.form == Form::Linear && self.state != BandState::Off;
+        self.band.is_idle() && !is_linear
+    }
+
     /// Lets the detector hear the next samples, which sets the positions. Returns what it hears
     /// after its filter, and how many channels that has.
     fn listen(
@@ -814,7 +843,7 @@ impl<R: Realization> Slot<R> {
         n: usize,
     ) -> Option<([[f64; CHUNK]; 2], usize)> {
         self.positions = None;
-        if self.band.is_idle() || self.detector.is_idle() {
+        if self.is_unused() || self.detector.is_idle() {
             return None;
         }
         let settings = self.detector.settings();

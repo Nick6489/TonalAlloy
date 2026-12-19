@@ -50,7 +50,7 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 | A sidechain that is asked for but not connected | The detectors hear the input instead | They hear silence |
 | A setting that moves | 1 ms ramps; type, slope and bypass switch at once | 10 to 20 ms paths and fades without clicks. A second later both null again at -296 dB. |
 | Output gain | Moves by a factor of 1 in half a second, so +30 dB take 15 seconds | Moves as fast as the gain of a band |
-| Zero phase | Corrects the phase towards the analog curve, fully above 190 Hz, with 8192 samples of latency | Linear phase at all frequencies, with the curve that minimum phase has here, in four resolutions. Tested by itself, not with a null test: the two are built differently. |
+| Zero phase | Corrects the phase towards the analog curve, fully above 190 Hz, with 8192 samples of latency | Linear phase at all frequencies, with the curve that minimum phase has here, in four resolutions. Dynamic bands are in minimum phase there; here that is the default, and linear phase is an experiment. Tested by itself, not with a null test: the two are built differently. |
 | Automatic gain | Clips at 0 dBFS | Never clips. Not built yet. |
 
 ## Not the same yet

@@ -215,6 +215,80 @@ fn dynamic_bands_stay_as_they_are() {
     }
 }
 
+/// The same with dynamic bands in linear phase, too.
+fn new_dynamic() -> Eq {
+    let mut eq = new();
+    eq.set_linear_dynamics(true);
+    eq
+}
+
+/// When the sound is steady, a dynamic band is a static one at the gain it has reached. That is not
+/// quite the target, in either phase: the detector follows the wave.
+#[test]
+fn a_dynamic_band_has_the_curve_of_its_gain() {
+    let tones = |gain: f64| -> Vec<f64> {
+        (0..120_000)
+            .map(|i| {
+                let w = TAU * f64::from(i) / FS;
+                let tones = [300.0, 1000.0, 2500.0].map(|hz| (w * hz).sin());
+                gain * tones.iter().sum::<f64>()
+            })
+            .collect()
+    };
+    let set = |mut eq: Eq, gain_db: f64, mode, dynamics: Dynamics| {
+        eq.set_band(4, bell(1000.0, gain_db), BandState::On, mode);
+        eq.set_dynamics(4, dynamics);
+        eq.settle();
+        eq
+    };
+    for (level, most) in [(0.2, -17.8), (1e-4, 0.0)] {
+        for mode in [ChannelMode::Stereo, ChannelMode::Side] {
+            let sound = [tones(level), tones(-level)];
+            // where minimum phase goes, on average over the last half second
+            let mut minimum = set(plain(), 6.0, mode, dynamics());
+            let mut sum = 0.0;
+            for i in 0..120_000 {
+                minimum.process(&mut [&mut [sound[0][i]], &mut [sound[1][i]]]);
+                if i >= 96_000 {
+                    sum += minimum.movement(4);
+                }
+            }
+            let moved_db = sum / 24_000.0;
+            assert!(moved_db <= most && moved_db > most - 0.2, "{moved_db}");
+            let moved = play(&mut set(new_dynamic(), 6.0, mode, dynamics()), &sound, 512);
+            let fixed = set(new(), 6.0 + moved_db, mode, Dynamics::default());
+            let fixed = play(&mut { fixed }, &sound, 512);
+            let peak = fixed[0].iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            let far = worst(&moved[0][110_000..], &fixed[0][110_000..]);
+            println!(
+                "{level} {mode:?}: {moved_db:.4} dB, off by {:e}",
+                far / peak
+            );
+            assert!(far < 1e-4 * peak, "{level} {mode:?}: {far:e} of {peak}");
+        }
+    }
+}
+
+#[test]
+fn bypassed_dynamics_hold_a_band_at_its_own_gain() {
+    let sound = [noise(3, 40_000), noise(4, 40_000)];
+    let set = |state| {
+        let mut eq = new_dynamic();
+        eq.set_band(0, bell(900.0, 6.0), BandState::On, ChannelMode::Stereo);
+        eq.set_dynamics(
+            0,
+            Dynamics {
+                state,
+                ..dynamics()
+            },
+        );
+        eq.settle();
+        play(&mut eq, &sound, 512)
+    };
+    assert!(set(DynamicsState::Bypassed) == set(DynamicsState::Off));
+    assert!(set(DynamicsState::On) != set(DynamicsState::Off));
+}
+
 type Change = (&'static str, fn(&mut Eq));
 const CHANGES: [Change; 13] = [
     ("frequency", |eq| {
@@ -258,8 +332,12 @@ const CHANGES: [Change; 13] = [
 
 #[test]
 fn no_change_clicks() {
+    check_clicks(new());
+    check_clicks(new_dynamic());
+}
+
+fn check_clicks(mut eq: Eq) {
     const STEP: usize = 38_400;
-    let mut eq = new();
     eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Stereo);
     eq.settle();
     let n = STEP * (CHANGES.len() + 1);
@@ -294,23 +372,30 @@ fn no_change_clicks() {
 #[test]
 fn the_block_size_does_not_show() {
     const STEP: usize = 20_000;
-    let render = |block: usize| {
+    let render = |block: usize, is_linear: bool| {
         let mut eq = new();
+        eq.set_linear_dynamics(is_linear);
         eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Stereo);
         eq.set_band(1, bell(2000.0, -6.0), BandState::On, ChannelMode::Mid);
         let n = STEP * CHANGES.len();
         let (mut l, mut r) = (noise(8, n), noise(9, n));
         for (i, (l, r)) in l.chunks_mut(STEP).zip(r.chunks_mut(STEP)).enumerate() {
             CHANGES[i].1(&mut eq);
+            if i == 5 {
+                // while a band is dynamic
+                eq.set_linear_dynamics(!is_linear);
+            }
             for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
                 eq.process(&mut [l, r]);
             }
         }
         [l, r].concat()
     };
-    let whole = render(STEP);
-    for block in [1, 61, 64, 4801] {
-        assert!(render(block) == whole, "block size {block}");
+    for is_linear in [false, true] {
+        let whole = render(STEP, is_linear);
+        for block in [1, 61, 64, 4801] {
+            assert!(render(block, is_linear) == whole, "block size {block}");
+        }
     }
 }
 
@@ -351,10 +436,71 @@ fn the_deltas_add_up() {
     assert!(worst(&rest, &bands[2]) < 1e-12);
 }
 
+/// With dynamic bands in linear phase, every band is where its channels put it, and each has a part
+/// that moves and one that does not.
+#[test]
+fn the_deltas_of_dynamic_bands_add_up() {
+    let sound = [noise(3, 60_000), noise(4, 60_000)];
+    let hear = |what: Option<Audition>| {
+        let mut eq = new_dynamic();
+        for (index, mode) in ChannelMode::ALL.into_iter().enumerate() {
+            let spec = bell(200.0 * (index + 1) as f64, 5.0);
+            eq.set_band(index, spec, BandState::On, mode);
+            if index % 2 == 0 {
+                eq.set_dynamics(index, dynamics());
+            }
+        }
+        eq.set_solo(what);
+        eq.settle();
+        play(&mut eq, &sound, 700).concat()
+    };
+    let sum = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a + b).collect::<Vec<_>>();
+    let input = sound.each_ref().map(|x| late(x, LATENCY)).concat();
+    let (output, all) = (hear(None), hear(Some(Audition::All)));
+    assert!(worst(&sum(&input, &all), &output) < 1e-12);
+    let (moving, fixed) = (
+        hear(Some(Audition::AllDynamics)),
+        hear(Some(Audition::AllStatic)),
+    );
+    assert!(worst(&sum(&moving, &fixed), &all) < 1e-12);
+    assert!(moving.iter().any(|x| x.abs() > 0.02));
+    let mut bands = vec![0.0; output.len()];
+    for band in 0..5 {
+        let whole = hear(Some(Audition::Band(band)));
+        bands = sum(&bands, &whole);
+        let fixed = hear(Some(Audition::BandStatic(band)));
+        if band % 2 == 0 {
+            let moving = hear(Some(Audition::BandDynamics(band)));
+            assert!(moving.iter().any(|x| x.abs() > 0.02), "{band}");
+            assert!(worst(&sum(&moving, &fixed), &whole) < 1e-12, "{band}");
+        } else {
+            assert!(worst(&fixed, &whole) < 1e-12, "{band}");
+        }
+    }
+    assert!(worst(&bands, &all) < 1e-12);
+}
+
+#[test]
+fn the_movement_is_reported_in_linear_phase() {
+    let mut eq = new_dynamic();
+    eq.set_band(0, bell(1000.0, 6.0), BandState::On, ChannelMode::Stereo);
+    eq.set_dynamics(0, dynamics());
+    eq.settle();
+    let tone: Vec<f64> = (0..48_000)
+        .map(|i| (TAU * 1000.0 * f64::from(i) / FS).sin())
+        .collect();
+    play(&mut eq, &[tone.clone(), tone], 512);
+    assert!((eq.movement(0) + 18.0).abs() < 0.05, "{}", eq.movement(0));
+    eq.set_band(0, bell(1000.0, 6.0), BandState::Off, ChannelMode::Stereo);
+    eq.process(&mut [&mut [0.0; 64], &mut [0.0; 64]]);
+    assert_eq!(eq.movement(0), 0.0);
+}
+
 #[test]
 fn broken_input_is_survived() {
-    let mut eq = new();
+    let mut eq = new_dynamic();
     eq.set_band(0, bell(300.0, 6.0), BandState::On, ChannelMode::Stereo);
+    eq.set_dynamics(0, dynamics());
     eq.settle();
     let mut bad = [vec![f64::NAN; 700], vec![f64::INFINITY; 700]];
     let [l, r] = &mut bad;

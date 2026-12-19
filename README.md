@@ -14,7 +14,7 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
 - Gentle bells and shelves side by side instead of one after the other, if you want that.
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
-- Linear phase for all bands without dynamics, if you want it, in four resolutions.
+- Linear phase, if you want it, in four resolutions. For dynamic bands it is an experiment.
 - No latency, unless you ask for linear phase or a lookahead.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
@@ -132,11 +132,33 @@ The Linear phase resolution box appears with it. A higher one is exact down to l
 
 Things to know:
 
-- Bands with dynamics stay in minimum phase, and come before the others.
+- Bands with dynamics stay in minimum phase, and come before the others, unless you switch on the experiment below.
 - A notch is not infinitely deep. With Q 1 at 1 kHz it takes away 48 dB at Medium, and 6 dB more with each step up. Remove hum in minimum phase.
 - An all pass does nothing, because all it does is turn the phase.
 - There is no parallel form in linear phase.
 - Switching the phase or the resolution makes the sound pause for as long as the new latency. Neither can be automated.
+
+### Linear phase for dynamic bands: an experiment
+
+The check box Linear phase for dynamic bands (experimental) appears after the resolution. It is off at first. With it, dynamic bands turn no phase, either. It may still change, or go away again.
+
+The gain can no longer follow the sound sample by sample. It moves in short pieces that fade into each other, so fast movements become rounder, and begin a little before the sound that causes them. This is when a gain starts to move and has gone 90 % of the way, in ms after the sound becomes loud:
+
+| Phase | Attack 1 ms | Attack 10 ms | Attack 50 ms |
+|---|---|---|---|
+| Minimum | 0 to 0.4 | 0 to 4 | 1 to 18 |
+| Linear, Low | -2 to 4 | -1 to 6 | 0 to 18 |
+| Linear, Medium | -5 to 9 | -5 to 10 | -3 to 20 |
+| Linear, High | -12 to 18 | -12 to 18 | -10 to 22 |
+| Linear, Very High | -30 to 20 | -25 to 21 | -11 to 45 |
+
+So use Low for drums and other fast sounds, where it is exact enough for the frequencies you work on. With an attack of 50 ms or more, Low and Medium come close to minimum phase. What to listen for:
+
+- **The attack of drums.** Turned down by a dynamic band, it is softer than in minimum phase, because the gain is already on its way.
+- **The moment before a hit.** A band with a high Q at low frequencies swells up softly before it. Static bands in linear phase do the same, and a dynamic one does it no more than they do.
+- **Sound that goes on under the hits,** such as a chord. It dips slightly before each hit and not with it.
+
+The solo of the dynamics, Ctrl+Shift+F6, makes all of this easier to hear.
 
 ## Parallel form
 
@@ -153,7 +175,10 @@ cargo test --workspace
 cargo run --release -p tonal-alloy-design --example accuracy
 cargo run --release -p tonal-alloy-dsp --example transitions
 cargo run --release -p tonal-alloy-dsp --example bench
+cargo run --release -p tonal-alloy-dsp --example linear_dynamics target/listening
 ```
+
+The last one measures what linear phase does to dynamic bands, and writes three files to listen to. Each has the same sound twice, first with minimum phase and then with linear phase.
 
 To compare with the original C++ code yourself, see [tools/reference-harness](tools/reference-harness/README.md).
 
