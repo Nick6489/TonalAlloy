@@ -19,6 +19,7 @@
 
 use crate::delay::Delay;
 use crate::equalizer::{BAND_COUNT, ChannelMode};
+use crate::spots::Spots;
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use std::f64::consts::PI;
@@ -32,6 +33,8 @@ pub(crate) struct Setting {
     pub(crate) mode: ChannelMode,
     /// The gain at position 1 of its detector, in dB, if it is dynamic.
     pub(crate) target_db: Option<f64>,
+    /// Whether [`Spots`] has its curve.
+    pub(crate) is_spectral: bool,
 }
 
 /// A band as it is heard. `None` changes nothing.
@@ -64,7 +67,7 @@ pub(crate) enum Part {
 /// How many pieces the time between two segments has for the jobs: one for the curve of each band,
 /// one for a band without its dynamics, one to combine them, two for each of four kernels, one for each input and output channel. The
 /// rest is reserve.
-const SLOTS: usize = 40;
+pub(crate) const SLOTS: usize = 40;
 const FIXED: usize = BAND_COUNT;
 const COMBINE: usize = FIXED + 1;
 const KERNELS: usize = COMBINE + 1;
@@ -92,6 +95,10 @@ struct Stage {
     /// What `curves` contains.
     known: [Drawn; BAND_COUNT],
     curves: Vec<Vec<f64>>,
+    /// Which bands get their curve from [`Spots`].
+    spectral: [bool; BAND_COUNT],
+    /// Which version of it `curves` contains.
+    versions: [Option<u64>; BAND_COUNT],
     /// The same for the band of a delta, held at its own gain.
     fixed_taken: Drawn,
     fixed_known: Drawn,
@@ -195,6 +202,8 @@ impl Stage {
             taken: [None; BAND_COUNT],
             known: [None; BAND_COUNT],
             curves: (0..BAND_COUNT).map(|_| vec![1.0; half + 1]).collect(),
+            spectral: [false; BAND_COUNT],
+            versions: [None; BAND_COUNT],
             fixed_taken: None,
             fixed_known: None,
             fixed: vec![1.0; half + 1],
@@ -265,6 +274,7 @@ impl Stage {
         // between two jobs this may hold a kernel that is half done
         self.kernel.copy_from_slice(&other.kernel);
         (self.asked, self.taken, self.known) = (other.asked, other.taken, other.known);
+        (self.spectral, self.versions) = (other.spectral, other.versions);
         (self.is_new, self.is_single) = (other.is_new, other.is_single);
         (self.role, self.channels) = (other.role, other.channels);
         (self.newest, self.at, self.to) = (other.newest, other.at, other.to);
@@ -276,6 +286,7 @@ impl Stage {
         &mut self,
         io: &mut [&mut [f64]; C],
         positions: impl Fn(usize) -> Option<&'p [f64]>,
+        spots: &Spots,
     ) {
         if self.channels != C {
             self.channels = C;
@@ -285,7 +296,7 @@ impl Stage {
         let mut done = 0;
         while done < n {
             while self.slot < SLOTS && self.slot * self.hop / SLOTS <= self.time {
-                self.work_on(self.slot);
+                self.work_on(self.slot, spots);
                 self.slot += 1;
             }
             let next = if self.slot < SLOTS {
@@ -371,18 +382,31 @@ impl Stage {
                 }
             }
             self.taken[band] = now;
+            self.spectral[band] = asked.is_some_and(|a| a.is_spectral) && self.role != Role::Held;
         }
         if let Role::Delta(band, _) = self.role {
             self.fixed_taken = self.asked[band].map(at_rest);
         }
     }
 
-    fn work_on(&mut self, slot: usize) {
+    fn work_on(&mut self, slot: usize, spots: &Spots) {
         if slot == 0 {
             self.skips = false;
             self.take_settings();
         }
-        if slot < FIXED {
+        if slot < FIXED && self.spectral[slot] {
+            let version = Some(spots.version(slot));
+            if self.versions[slot] != version || self.known[slot] != self.taken[slot] {
+                (self.versions[slot], self.known[slot]) = (version, self.taken[slot]);
+                spots.draw(slot, &mut self.curves[slot]);
+                self.is_new = true;
+            }
+        } else if slot < FIXED {
+            if self.versions[slot].take().is_some() {
+                // the curve is not the one that the settings say
+                self.known[slot] = None;
+                self.is_new = true;
+            }
             let (known, curve) = (&mut self.known[slot], &mut self.curves[slot]);
             self.is_new |= draw(
                 self.taken[slot],
@@ -586,6 +610,7 @@ pub struct LinearPhase {
     /// The same once more, for a solo that needs another curve or another input.
     aside: Stage,
     aside_role: Option<Role>,
+    pub(crate) spots: Spots,
     /// The input, as late as the output.
     pub(crate) dry: Delay,
     /// What is soloed before the bands in linear phase.
@@ -601,11 +626,15 @@ impl LinearPhase {
     pub fn new(half: usize, sample_rate: f64) -> Self {
         assert!(half.is_power_of_two() && half >= 512, "{half} samples");
         let latency = Self::latency_of(half, sample_rate);
+        let hop = segment_of(half, sample_rate) / 2;
+        // 43 ms, which tells frequencies 23 Hz apart
+        let size = 2048 * Self::rate_factor(sample_rate);
         Self {
             latency,
             main: Stage::new(half, sample_rate),
             aside: Stage::new(half, sample_rate),
             aside_role: None,
+            spots: Spots::new(half, hop, size, sample_rate),
             dry: Delay::new(latency, latency, 1.0),
             solo: Delay::new(latency, latency, 1.0),
         }
@@ -634,6 +663,7 @@ impl LinearPhase {
 
     pub(crate) fn settle(&mut self) {
         self.main.reset();
+        self.spots.reset();
         self.aside_role = None;
         self.dry.settle();
         self.solo.settle();
@@ -681,7 +711,7 @@ impl LinearPhase {
         io: &mut [&mut [f64]; C],
         positions: impl Fn(usize) -> Option<&'p [f64]>,
     ) {
-        self.main.run(io, positions);
+        self.main.run(io, positions, &self.spots);
     }
 
     pub(crate) fn run_aside<'p, const C: usize>(
@@ -689,6 +719,6 @@ impl LinearPhase {
         io: &mut [&mut [f64]; C],
         positions: impl Fn(usize) -> Option<&'p [f64]>,
     ) {
-        self.aside.run(io, positions);
+        self.aside.run(io, positions, &self.spots);
     }
 }

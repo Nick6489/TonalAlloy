@@ -57,6 +57,16 @@ impl Link {
     pub const ALL: [Self; 3] = [Self::Sum, Self::Average, Self::Maximum];
 }
 
+/// Spectral dynamics: the gain moves only where the sound stands out from its surroundings, by as
+/// much as it stands out, and to the target at most. This needs the filter for linear phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spectral {
+    /// How much louder a spot may be than an octave on either side of it, in dB.
+    pub threshold_db: f64,
+    /// The width of a spot, in octaves.
+    pub width_octaves: f64,
+}
+
 /// Everything about the dynamics of one band.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dynamics {
@@ -90,6 +100,9 @@ pub struct Dynamics {
     pub link: Link,
     /// The filter before the detector.
     pub filter: FilterSpec,
+    /// Whether they are spectral. Then they have a threshold of their own, and no knee, average or
+    /// filter.
+    pub spectral: Option<Spectral>,
 }
 
 impl Default for Dynamics {
@@ -112,6 +125,7 @@ impl Default for Dynamics {
                 kind: FilterType::BandPass,
                 ..FilterSpec::default()
             },
+            spectral: None,
         }
     }
 }

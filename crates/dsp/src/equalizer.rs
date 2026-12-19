@@ -11,6 +11,7 @@ use crate::linear::{LinearPhase, Part, Role, Setting};
 use crate::loudness::{Estimate, Heard, Meter};
 use crate::smooth::{Glide, Ramp, Smoothing};
 use crate::solo::{self, Audition, Solo};
+use crate::spots;
 use tonal_alloy_design::{FilterSpec, GAIN_RANGE_DB, Realization, db_to_gain};
 
 /// How many bands an equalizer has.
@@ -62,6 +63,8 @@ struct Slot<R> {
     /// Where the gain is between the band's own and its target, for the samples at hand. `None`
     /// while the band is static.
     positions: Option<[f64; CHUNK]>,
+    /// What spectral dynamics hear of the samples at hand, and how many channels that has.
+    sound: Option<([[f64; CHUNK]; 2], usize)>,
     /// The last of them.
     position: f64,
     dynamics: Dynamics,
@@ -89,6 +92,8 @@ pub struct Equalizer<R> {
     /// Holds back what the bands work on, but not what the detectors hear.
     lookahead: Delay,
     linear: Option<Box<LinearPhase>>,
+    /// Whether more than spectral dynamics use it.
+    is_phase_linear: bool,
     /// Whether dynamic bands are in linear phase, too.
     moves_linear: bool,
     /// What comes instead of `linear` as soon as the output is silent.
@@ -141,6 +146,7 @@ impl<R: Realization> Equalizer<R> {
                     held: Band::new(spec, sample_rate, smoothing),
                     is_held: false,
                     positions: None,
+                    sound: None,
                     position: 0.0,
                     detector: Detector::new(sample_rate, smoothing),
                     dynamics: Dynamics::default(),
@@ -152,6 +158,7 @@ impl<R: Realization> Equalizer<R> {
                 .collect(),
             lookahead: Delay::new(0, 0, 1.0),
             linear: None,
+            is_phase_linear: true,
             moves_linear: false,
             next_linear: None,
             old_linear: None,
@@ -219,6 +226,14 @@ impl<R: Realization> Equalizer<R> {
             .go_over(0.0, self.smoothing.fade * self.sample_rate);
     }
 
+    /// Whether the bands are in linear phase as soon as there is what that needs, which they are at
+    /// first. If not, only spectral dynamics use it.
+    pub fn set_phase_linear(&mut self, is_linear: bool) {
+        if std::mem::replace(&mut self.is_phase_linear, is_linear) != is_linear {
+            (0..BAND_COUNT).for_each(|index| self.move_band(index));
+        }
+    }
+
     /// While there is linear phase, uses it for bands with dynamics, too. Their gain then changes
     /// from segment to segment instead of with every sample, so fast movements become rounder.
     pub fn set_linear_dynamics(&mut self, is_linear: bool) {
@@ -282,11 +297,19 @@ impl<R: Realization> Equalizer<R> {
 
     fn find_form(&mut self, index: usize) {
         let slot = &mut self.slots[index];
-        slot.wanted.form = match &self.linear {
-            Some(_) if slot.is_dynamic() && !self.moves_linear => Form::Series,
-            Some(_) => Form::Linear,
-            None if self.is_parallel && slot.spec.has_parallel_form() => Form::Parallel,
-            None => Form::Series,
+        let is_there = self.linear.is_some();
+        slot.wanted.form = if is_there && slot.is_spectral() {
+            Form::Linear
+        } else if is_there && self.is_phase_linear {
+            if slot.is_dynamic() && !self.moves_linear {
+                Form::Series
+            } else {
+                Form::Linear
+            }
+        } else if self.is_parallel && slot.spec.has_parallel_form() {
+            Form::Parallel
+        } else {
+            Form::Series
         };
     }
 
@@ -353,6 +376,10 @@ impl<R: Realization> Equalizer<R> {
     /// If there is no such band.
     pub fn movement(&self, index: usize) -> f64 {
         let slot = &self.slots[index];
+        if slot.is_spectral() {
+            let linear = self.linear.as_ref().filter(|_| !slot.is_unused());
+            return linear.map_or(0.0, |l| l.spots.movement(index));
+        }
         if slot.is_unused() || slot.positions.is_none() {
             return 0.0;
         }
@@ -520,7 +547,10 @@ impl<R: Realization> Equalizer<R> {
                 .fold(CHUNK.min(len - start), usize::min)
                 .max(1);
             let mut piece = io.each_mut().map(|c| &mut c[start..start + n]);
-            let is_heard = self.slots.iter().any(|s| !s.detector.is_idle());
+            let is_heard = self
+                .slots
+                .iter()
+                .any(|s| !s.detector.is_idle() || s.hears_spectrum());
             let mut external = None;
             if is_heard {
                 // without an external signal it is silent. Falling back to the input would let
@@ -615,9 +645,23 @@ impl<R: Realization> Equalizer<R> {
             let setting = is_here.then(|| Setting {
                 spec: slot.scaled(self.gain_scale),
                 mode: slot.place.mode,
-                target_db: slot.is_dynamic().then_some(target),
+                target_db: (slot.is_dynamic() && !slot.is_spectral()).then_some(target),
+                is_spectral: slot.is_spectral(),
             });
             linear.ask(index, setting);
+            let d = &slot.dynamics;
+            let spectral = d.spectral.filter(|_| is_here && slot.is_spectral());
+            let spectral = spectral.map(|s| spots::Setting {
+                spec: slot.scaled(self.gain_scale),
+                target_db: target,
+                threshold_db: s.threshold_db,
+                width_octaves: s.width_octaves,
+                attack_ms: d.attack_ms,
+                release_ms: d.release_ms,
+                link: d.link,
+                is_on: d.state == DynamicsState::On,
+            });
+            linear.spots.ask(index, spectral);
         }
         let heard = self.solo.heard();
         let role = heard.and_then(|heard| match heard {
@@ -650,6 +694,10 @@ impl<R: Realization> Equalizer<R> {
             None => {}
         }
         let positions = |band: usize| self.slots[band].positions.as_ref().map(|p| &p[..n]);
+        linear.spots.run(n, C, |band| {
+            let sound = self.slots[band].sound.as_ref();
+            sound.map(|(sound, channels)| (sound, *channels))
+        });
         linear.run_main(io, positions);
         if role.is_some() {
             linear.run_aside(&mut aside.each_mut().map(|c| &mut c[..n]), positions);
@@ -911,6 +959,15 @@ impl<R: Realization> Slot<R> {
         self.dynamics.state != DynamicsState::Off && self.spec.kind.has_gain()
     }
 
+    fn is_spectral(&self) -> bool {
+        self.is_dynamic() && self.dynamics.spectral.is_some()
+    }
+
+    /// Whether spectral dynamics need to hear something.
+    fn hears_spectrum(&self) -> bool {
+        self.is_spectral() && self.place.form == Form::Linear && !self.is_unused()
+    }
+
     /// Whether nothing works for this band.
     fn is_unused(&self) -> bool {
         let is_linear = self.place.form == Form::Linear && self.state != BandState::Off;
@@ -925,7 +982,13 @@ impl<R: Realization> Slot<R> {
         inner: Option<&Side>,
         n: usize,
     ) -> Option<([[f64; CHUNK]; 2], usize)> {
-        self.positions = None;
+        (self.positions, self.sound) = (None, None);
+        if self.hears_spectrum() {
+            let side = external.filter(|_| self.dynamics.is_external).or(inner)?;
+            let (sound, channels, _) = side.part(self.dynamics.channels);
+            self.sound = Some((sound, channels));
+            return self.sound;
+        }
         if self.is_unused() || self.detector.is_idle() {
             return None;
         }
@@ -1015,7 +1078,7 @@ impl<R: Realization> Slot<R> {
         let target = (self.dynamics.target_db * scale).clamp(range.0, range.1);
         self.each(|b| b.set_target(target));
         let mut dynamics = self.dynamics;
-        if !self.is_dynamic() {
+        if !self.is_dynamic() || self.is_spectral() {
             dynamics.state = DynamicsState::Off;
         }
         self.detector.set(dynamics);

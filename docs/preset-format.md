@@ -69,6 +69,9 @@ Each band:
 | Detector Filter | Own, Like Band |
 | Detector Type | Band Pass, Low Pass, High Pass, Everything |
 | Detector Slope, Detector Frequency, Detector Q | As Slope, Frequency and Q |
+| Spectral Dynamics | Off, On |
+| Spectral Threshold | 0 to 24, in dB |
+| Spectral Width | 0.05 to 1, in octaves |
 
 ## Rules
 

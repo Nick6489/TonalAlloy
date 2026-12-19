@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{
     Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, LinearPhase,
-    Link, MAX_CHANNELS, Smoothing, Threshold,
+    Link, MAX_CHANNELS, Smoothing, Spectral, Threshold,
 };
 use tonal_alloy_protocol::Loudness;
 use tonal_alloy_protocol::params::Other;
@@ -131,7 +131,8 @@ impl Level {
 pub struct Timing {
     /// In samples.
     pub lookahead: u32,
-    /// Half the length of the kernels for linear phase, in samples; 0 for minimum phase.
+    /// Half the length of the kernels for linear phase or spectral dynamics, in samples; 0 if
+    /// nothing needs them.
     pub half: u32,
     /// What comes from `half`, in samples.
     linear: u32,
@@ -139,7 +140,9 @@ pub struct Timing {
 
 impl Timing {
     pub fn of(values: &Values, sample_rate: f64) -> Self {
-        let half = if values.get(params::PHASE) >= 0.5 {
+        // also while such a band is bypassed, so that it can be automated
+        let is_spectral = (0..BAND_COUNT).any(|b| values.get(of_band(b, params::SPECTRAL)) >= 0.5);
+        let half = if is_spectral || values.get(params::PHASE) >= 0.5 {
             let shortest = 2048 * LinearPhase::rate_factor(sample_rate) as u32;
             shortest << values.get(params::RESOLUTION) as u32
         } else {
@@ -315,6 +318,9 @@ impl Engine {
             changed: [false; BAND_COUNT],
             soloed: None,
         };
+        engine
+            .equalizer
+            .set_phase_linear(values.get(params::PHASE) >= 0.5);
         engine.follow(values);
         engine.update();
         engine.equalizer.settle();
@@ -368,6 +374,7 @@ impl Engine {
             (_, params::GAIN_SCALE) => self.equalizer.set_gain_scale(plain / 100.0),
             (_, params::INVERT) => self.equalizer.set_inverted(plain >= 0.5),
             (_, params::PARALLEL) => self.equalizer.set_parallel(plain >= 0.5),
+            (_, params::PHASE) => self.equalizer.set_phase_linear(plain >= 0.5),
             (_, params::COMPENSATION) => self.equalizer.set_compensated(plain >= 0.5),
             (_, params::LINEAR_DYNAMICS) => self.equalizer.set_linear_dynamics(plain >= 0.5),
             _ => {}
@@ -449,6 +456,10 @@ impl Engine {
             is_external: value(DETECTOR_SOURCE) >= 0.5,
             channels: choice(&ChannelMode::ALL, value(DETECTOR_CHANNELS)),
             link: choice(&Link::ALL, value(DETECTOR_LINK)),
+            spectral: (value(SPECTRAL) >= 0.5).then(|| Spectral {
+                threshold_db: value(SPECTRAL_THRESHOLD),
+                width_octaves: value(SPECTRAL_WIDTH),
+            }),
             filter: FilterSpec {
                 kind,
                 slope: choice(&Slope::ALL, value(DETECTOR_SLOPE)),
@@ -670,6 +681,39 @@ mod tests {
         }
         level.measure(false);
         assert_eq!(play(&level), Loudness::default());
+    }
+
+    /// In minimum phase, the other bands stay as they are and everything is only later.
+    #[test]
+    fn a_spectral_band_brings_latency_and_leaves_the_phase_alone() {
+        let values = Values::default();
+        let set = |band, field, plain| values.set(of_band(band, field), plain);
+        for (field, plain) in [(params::STATE, 2.0), (params::GAIN, 6.0)] {
+            set(0, field, plain);
+        }
+        let impulse = |values: &Values| {
+            let mut sound = vec![0.0; 12_000];
+            sound[0] = 1.0;
+            let mut engine = Engine::new(48_000.0, 0, values);
+            engine.process(&mut [&mut sound]);
+            sound
+        };
+        let before = impulse(&values);
+        assert_eq!(Timing::of(&values, 48_000.0).latency(), 0);
+        for (field, plain) in [
+            (params::STATE, 2.0),
+            (params::TARGET_GAIN, 0.0),
+            (params::DYNAMICS, 2.0),
+            (params::SPECTRAL, 1.0),
+        ] {
+            set(1, field, plain);
+        }
+        let latency = Timing::of(&values, 48_000.0).latency() as usize;
+        assert_eq!(latency, 4864);
+        let after = impulse(&values);
+        let pairs = before.iter().zip(&after[latency..]);
+        let worst = pairs.fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+        assert!(worst < 1e-12, "{worst:e}");
     }
 
     #[test]

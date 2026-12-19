@@ -14,9 +14,10 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
 - Gentle bells and shelves side by side instead of one after the other, if you want that.
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
+- Spectral dynamics: a band that only moves where the sound stands out from its surroundings.
 - Linear phase, if you want it, in four resolutions, also for dynamic bands.
 - Fair comparisons: loudness compensation, an output gain matched to what you hear, and two settings, A and B.
-- No latency, unless you ask for linear phase or a lookahead.
+- No latency, unless you ask for linear phase, spectral dynamics or a lookahead.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
 
@@ -111,6 +112,29 @@ The window only shows settings that do something at the moment.
 | Detector channels | Which part of that |
 | Detector link | What two channels count together. Sum makes no difference where a sound is panned, Average moves the gain less for panned sound, and with Maximum the louder side counts. Centered sound is the same for all three. |
 | Detector filter | Like Band listens to what the band works on. Own has a type, frequency and Q of its own. |
+
+### Spectral dynamics
+
+An ordinary dynamic band moves as a whole. With Spectral dynamics on, right after the target gain, it only moves at the frequencies where the sound stands out: a ringing note, a whistle, a harsh spot in a voice, also when it wanders. You still decide where and how much: the band has its type, frequency, Q and slope as always, and the sound only decides when.
+
+| Setting | What it does |
+|---|---|
+| Target gain | The farthest a spot can go. Below the gain of the band it turns down what stands out, above it up. |
+| Spectral threshold | How much louder a spot may be than an octave on either side of it, in dB. What is beyond that is moved by just as many dB. |
+| Spectral width | How wide a spot is, in octaves. Narrow ones find single tones, wide ones broader humps. |
+| Attack, Release | How long nearly all of the way takes. A longer attack also tells resonances better from chance. |
+| Detector source, channels and link | As above |
+
+For example, a spot that is 10 dB louder than its surroundings is turned down by 6 dB at a threshold of 4, if the target allows that. For the whole spectrum, use the type Flat Gain with a gain of 0 and a target below.
+
+Things to know:
+
+- It needs the filter of linear phase, so it has the latency of the chosen linear phase resolution, and its box appears as soon as a band is spectral. That band turns no phase. The other bands stay in the phase you have chosen.
+- Between 150 Hz and 6 kHz, 60 to 85 % of what is beyond the threshold was gone in our measurements, and about half at 60 Hz. Tones are harder to tell apart the lower they are. The sound beside a resonance changed by 0.25 dB at most.
+- Below 250 Hz it looks at 171 ms of sound, and above 500 Hz at 43 ms. So it is made for what rings or drones, and not for single hits.
+- Notes stand out, too. On music with clear tones, raise the threshold or the attack, and listen with Ctrl+Shift+F6 to what is taken away.
+- F7 says how far the gain has moved at the frequency where it moved farthest.
+- Each spectral band takes about 2 % of one core, and the filter that they share 3 %.
 
 ### Lookahead
 

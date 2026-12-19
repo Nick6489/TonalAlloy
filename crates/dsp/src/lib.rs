@@ -18,9 +18,10 @@ mod linear;
 mod loudness;
 mod smooth;
 mod solo;
+mod spots;
 
 pub use band::{Band, BandState};
-pub use dynamics::{Dynamics, DynamicsState, Link, MAX_KNEE_DB, MAX_RMS_MS, Threshold};
+pub use dynamics::{Dynamics, DynamicsState, Link, MAX_KNEE_DB, MAX_RMS_MS, Spectral, Threshold};
 pub use equalizer::{BAND_COUNT, ChannelMode, Equalizer};
 pub use filter::{MAX_CHANNELS, ParametricFilter};
 pub use linear::LinearPhase;

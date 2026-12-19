@@ -32,7 +32,7 @@ No upstream branding, logo or graphics are used. Tonal Alloy is not affiliated w
 - One factored design shared by all structures, instead of one design path per structure.
 - Parameter movement in `crates/dsp/src/smooth.rs`, and recovery from invalid input.
 - Crossfaded type, slope and bypass changes in `crates/dsp/src/band.rs`.
-- Linear phase, in `crates/dsp/src/linear.rs`.
+- Linear phase and spectral dynamics, in `crates/dsp/src/linear.rs` and `spots.rs`.
 - Reading correction curves and finding bands for them, in `crates/curve`.
 - All tests, examples and the harness program.
 

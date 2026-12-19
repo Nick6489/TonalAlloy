@@ -64,6 +64,15 @@ pub fn uses_dynamic(band: &Band, field: usize) -> bool {
     if field == DYNAMICS {
         return true;
     }
+    if is(SPECTRAL) {
+        // these have a threshold of their own, and listen to the range of the band
+        return band[DYNAMICS] != OFF
+            && match field {
+                TARGET_GAIN | ATTACK | RELEASE | DETECTOR_SOURCE | DETECTOR_CHANNELS => true,
+                DETECTOR_LINK => band[DETECTOR_CHANNELS] == 0.0,
+                _ => field >= SPECTRAL,
+            };
+    }
     let (is_automatic, is_relative) = (is(THRESHOLD_MODE), is(THRESHOLD_REFERENCE));
     let is_linked = is(DETECTOR_FILTER);
     let listens_to_all = if is_linked {
@@ -82,6 +91,7 @@ pub fn uses_dynamic(band: &Band, field: usize) -> bool {
             // one channel has nothing to combine
             DETECTOR_LINK => band[DETECTOR_CHANNELS] == 0.0,
             DETECTOR_TYPE => !is_linked,
+            SPECTRAL_THRESHOLD | SPECTRAL_WIDTH => false,
             DETECTOR_SLOPE => !listens_to_all,
             DETECTOR_FREQUENCY => !is_linked && !listens_to_all,
             DETECTOR_Q => !is_linked && !is(DETECTOR_TYPE),
@@ -368,7 +378,12 @@ impl Instance {
             line += &format!(", {}", text(CHANNELS).to_lowercase());
         }
         if uses.gain && b[DYNAMICS] != OFF {
-            line += &format!(", dynamic to {} dB", short(b[TARGET_GAIN], 2));
+            let how = if b[SPECTRAL] >= 0.5 {
+                "spectral"
+            } else {
+                "dynamic"
+            };
+            line += &format!(", {how} to {} dB", short(b[TARGET_GAIN], 2));
             if b[DYNAMICS] == BYPASSED {
                 line += " but held";
             }
@@ -503,6 +518,7 @@ pub const Q_STEPS: Steps = steps([0.001, 0.01, 0.1, 1.0, 5.0]);
 pub const SCALE_STEPS: Steps = steps([0.01, 0.1, 1.0, 10.0, 50.0]);
 pub const ATTACK_STEPS: Steps = steps([0.01, 0.1, 1.0, 10.0, 100.0]);
 pub const RELEASE_STEPS: Steps = steps([0.1, 1.0, 10.0, 100.0, 1000.0]);
+pub const WIDTH_STEPS: Steps = steps([0.001, 0.005, 0.01, 0.05, 0.2]);
 pub const RMS_STEPS: Steps = steps([0.01, 0.1, 1.0, 5.0, 10.0]);
 
 const fn steps([finest, fine, arrow, page, far]: [f64; 5]) -> Steps {
@@ -696,6 +712,12 @@ mod tests {
         assert_eq!(i.band(2)[TARGET_GAIN], 9.0);
         i.change("", &[(of_band(2, DYNAMICS), BYPASSED)]);
         assert!(i.describe(2).ends_with("dynamic to 9 dB but held"));
+        i.change("", &[(of_band(2, SPECTRAL), 1.0)]);
+        assert!(i.describe(2).ends_with("spectral to 9 dB but held"));
+        let shown = |i: &Instance, field| uses_dynamic(&i.band(2), field);
+        assert!(shown(&i, SPECTRAL_WIDTH) && shown(&i, ATTACK) && !shown(&i, KNEE_SCALE));
+        i.change("", &[(of_band(2, SPECTRAL), 0.0)]);
+        assert!(!shown(&i, SPECTRAL_WIDTH) && shown(&i, SPECTRAL) && shown(&i, KNEE_SCALE));
         // a type without a gain has no dynamics
         i.change("", &[(of_band(2, TYPE), 4.0)]);
         assert!(!i.describe(2).contains("dynamic"));
@@ -778,6 +800,7 @@ mod tests {
             ATTACK_STEPS,
             RELEASE_STEPS,
             RMS_STEPS,
+            WIDTH_STEPS,
         ] {
             assert!(s.finest < s.fine && s.fine < s.arrow && s.arrow < s.page && s.page < s.far);
             assert_eq!(s.with_modifiers(false, true, false), Some(s.fine));

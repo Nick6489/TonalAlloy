@@ -330,7 +330,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 706 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 778 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
@@ -406,6 +406,22 @@ The comparison was made with limits that were set before the first measurement. 
 
 At High and Very High the gain takes longer, as the README says, and would miss the second limit. `cargo run --release -p tonal-alloy-dsp --example linear_dynamics` repeats our part of the measurement. All deltas stay exact, also those of one band's dynamics.
 
+### Spectral dynamics
+
+One more ability of a band, and not an effect that decides for itself where to work: that would be something else than an equalizer. `crates/dsp/src/spots.rs` has it.
+
+The band has two curves, at its own gain and at its target. For each segment of the output, the power in a spot is compared with that of the octave on either side, per octave and without the slopes of the spot. What is beyond the threshold is how many dB the curve goes from the first to the second. So nothing can leave the range of the band or pass its target, and a band whose sound never stands out is an ordinary one at its own gain. The sound that is looked at ends with the segment, so the gain does not run ahead of it.
+
+- Pink noise changes by 0.2 dB at most at a threshold of 4 dB, and by 0.01 at 8.
+- A tone that stands out by more than the band can move goes to the target within 0.01 dB, and one outside a bell changes by what the bell does there.
+- Two looks, of 171 and 43 ms, replaced a single short one, with which 0.9 dB instead of 3.9 were gone at 60 Hz.
+- The other bands stay in minimum phase if that is chosen, the same to 12 digits, only later.
+- All deltas stay exact, no change clicks, and the block size does not show.
+
+At Medium, one spectral band that moves everywhere takes 1,120 ns per frame with the filter for linear phase, which is 5 % of one core at 48 kHz, and each further one about 400, or 2 %. 24 of them take half a core, and their longest block of 64 frames takes 1.16 ms of its 1.33. That is too close for such small blocks next to other plugins; with the few bands that one needs, it is far away.
+
+The latency depends on the switch and not on whether the band is heard or dynamic, so that those can be automated.
+
 Phase 5 so far:
 
 - Loudness compensation from the curves of the bands, matching by measurement, and two settings to compare.
@@ -416,4 +432,4 @@ The compensation is only calculated when something changes. While one of 24 band
 
 The editor switches between the settings. The plugin only keeps the one that is not heard, and saves it in the same state under identifiers of its own, which older versions skip. A preset contains the one that is heard.
 
-Version 1.0 will come without an analyzer, as decided on 19 December 2026. Proposed before it: spectral dynamics, a fix for false tones when attack and release are shorter than about 1 ms, output of only left, right, mid or side, and what is missing from Phases 2 and 3. Matched phase is left out unless somebody needs it.
+Version 1.0 will come without an analyzer, as decided on 19 December 2026. Proposed before it: a fix for false tones when attack and release are shorter than about 1 ms, output of only left, right, mid or side, and what is missing from Phases 2 and 3. Matched phase is left out unless somebody needs it.

@@ -7,7 +7,7 @@ use std::time::Instant;
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Realization, Slope, StateVariable};
 use tonal_alloy_dsp::{
     BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, LinearPhase, ParametricFilter,
-    Smoothing, Threshold,
+    Smoothing, Spectral, Threshold,
 };
 
 const BLOCK: usize = 512;
@@ -167,12 +167,12 @@ fn bench_linear(name: &str, half: usize) {
 }
 
 /// Dynamic bells in linear phase, whose gains all move.
-fn bench_linear_dynamic(name: &str, half: usize) {
+fn bench_linear_dynamic(name: &str, half: usize, bands: usize, spectral: Option<Spectral>) {
     let linear = Box::new(LinearPhase::new(half, 48_000.0));
     let mut eq = Equalizer::<DirectForm>::new(48_000.0, Smoothing::default())
         .with_linear_phase(Some(linear));
     eq.set_linear_dynamics(true);
-    for i in 0..24 {
+    for i in 0..bands {
         let spec = FilterSpec {
             frequency_hz: 300.0 * (1.0 + 0.3 * i as f64),
             gain_db: 3.0,
@@ -185,6 +185,7 @@ fn bench_linear_dynamic(name: &str, half: usize) {
             threshold: Threshold::Manual(-40.0),
             attack_ms: 5.0,
             release_ms: 50.0,
+            spectral,
             filter: FilterSpec {
                 kind: FilterType::BandPass,
                 ..spec
@@ -300,7 +301,20 @@ fn main() {
         ("24 dynamic, linear, medium", 4096),
         ("24 dynamic, linear, very high", 16_384),
     ] {
-        bench_linear_dynamic(name, half);
+        bench_linear_dynamic(name, half, 24, None);
+    }
+    let spectral = Some(Spectral {
+        threshold_db: 1.0,
+        width_octaves: 0.2,
+    });
+    for (name, half, bands) in [
+        ("1 spectral, low", 2048, 1),
+        ("1 spectral, medium", 4096, 1),
+        ("1 spectral, very high", 16_384, 1),
+        ("4 spectral, medium", 4096, 4),
+        ("24 spectral, medium", 4096, 24),
+    ] {
+        bench_linear_dynamic(name, half, bands, spectral);
     }
     for (name, is_compensated, is_measuring) in [
         ("24 bells, one moves", false, false),

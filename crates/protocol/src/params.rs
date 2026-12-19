@@ -68,7 +68,7 @@ pub const LINEAR_DYNAMICS: usize = 8;
 pub const COMPENSATION: usize = 9;
 
 /// How many parameters a band has.
-pub const FIELDS: usize = 29;
+pub const FIELDS: usize = 32;
 
 const SLOPES: Range = Range::Choice(&[
     "6 dB/oct",
@@ -180,6 +180,9 @@ static BAND: [Field; FIELDS] = [
         Range::Choice(&["Sum", "Average", "Maximum"]),
         0.0,
     ),
+    field("Spectral Dynamics", "", OFF_ON, 0.0),
+    field("Spectral Threshold", "dB", Range::Linear(0.0, 24.0), 4.0),
+    field("Spectral Width", "oct", Range::Log(0.05, 1.0), 0.2),
 ];
 pub const STATE: usize = 0;
 pub const TYPE: usize = 1;
@@ -210,6 +213,9 @@ pub const DETECTOR_SLOPE: usize = 25;
 pub const DETECTOR_FREQUENCY: usize = 26;
 pub const DETECTOR_Q: usize = 27;
 pub const DETECTOR_LINK: usize = 28;
+pub const SPECTRAL: usize = 29;
+pub const SPECTRAL_THRESHOLD: usize = 30;
+pub const SPECTRAL_WIDTH: usize = 31;
 
 /// How many parameters there are.
 pub const COUNT: usize = GLOBAL.len() + BAND_COUNT * BAND.len();
@@ -274,7 +280,10 @@ impl Param {
 
     /// Whether a host may change it during playback. What sets the latency is not for that.
     pub fn is_automatable(&self) -> bool {
-        ![LOOKAHEAD, PHASE, RESOLUTION].contains(&self.index)
+        let is_spectral = self
+            .band
+            .is_some_and(|b| self.index == of_band(b, SPECTRAL));
+        ![LOOKAHEAD, PHASE, RESOLUTION].contains(&self.index) && !is_spectral
     }
 
     /// The number of steps between choices; 0 for a continuous parameter.
@@ -551,11 +560,14 @@ mod tests {
             (90, "Band 1 Detector Frequency", "10.00", "160000"),
             (91, "Band 1 Detector Q", "0.025", "25.000"),
             (92, "Band 1 Detector Link", "Sum", "Maximum"),
+            (93, "Band 1 Spectral Dynamics", "Off", "On"),
+            (94, "Band 1 Spectral Threshold", "0.00", "24.00"),
+            (95, "Band 1 Spectral Width", "0.050", "1.000"),
         ]
         .map(|(id, a, b, c)| (id, a.to_string(), b.to_string(), c.to_string()));
         assert_eq!(described, expected);
-        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 28);
-        assert_eq!(param(COUNT - 1).name(), "Band 24 Detector Link");
+        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 31);
+        assert_eq!(param(COUNT - 1).name(), "Band 24 Spectral Width");
     }
 
     #[test]
@@ -563,7 +575,7 @@ mod tests {
         for i in 0..COUNT {
             assert_eq!(index_of(param(i).id()), Some(i));
         }
-        for id in [10, 63, 64 + 29, 25 * 64, u32::MAX] {
+        for id in [10, 63, 64 + 32, 25 * 64, u32::MAX] {
             assert_eq!(index_of(id), None);
         }
     }

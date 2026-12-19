@@ -147,7 +147,7 @@ public static class Check {
             Key(before, 9, false);
             Until("Tab moves on from " + Stop(before), () => {
                 var w = Focus(window); if (w == before || w == IntPtr.Zero) return null; now = w; return ""; });
-        } while (now != first && stops.Count < 40);
+        } while (now != first && stops.Count < 50);
         return stops;
     }
 
@@ -358,9 +358,24 @@ public static class Check {
             Until("the plugin hears of the dynamics", () => said("Drums: Band 2 Dynamics = On") && said("Drums: Band 2 Target Gain = -9.50") ? "" : null);
             Until("the settings appear", () => has("Target gain") && has("Attack") && has("Threshold offset") ? "" : null);
             Expect("with automatic thresholds no manual one is shown", !has("Threshold") && !has("Detector frequency"), log, ref failures);
+            Expect("a band is not spectral at first", !has("Spectral threshold") && !has("Spectral width"), log, ref failures);
             var dynamicStops = TabStops(handle);
             Expect("Tab reaches the dynamics: " + string.Join(", ", dynamicStops), dynamicStops.Contains("Slider \"Attack\"")
-                && dynamicStops.Contains("ComboBox \"Detector channels\"") && dynamicStops.Contains("ComboBox \"Detector link\"") && !dynamicStops.Exists(x => x.StartsWith("Pane")), log, ref failures);
+                && dynamicStops.Contains("ComboBox \"Detector channels\"") && dynamicStops.Contains("ComboBox \"Detector link\"") && dynamicStops.Contains("ComboBox \"Spectral dynamics\"") && !dynamicStops.Exists(x => x.StartsWith("Pane")), log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
+            Until("the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            for (int i = 0; i < 40 && Stop(Focus(handle)) != "ComboBox \"Spectral dynamics\""; i++) {
+                var from = Focus(handle); Key(from, 9, false);
+                Until("Tab", () => { var w = Focus(handle); return w != from && w != IntPtr.Zero ? "" : null; });
+            }
+            Key(Focus(handle), down, true);
+            Until("spectral settings instead of the others", () => said("Drums: Band 2 Spectral Dynamics = On") && has("Spectral threshold") && has("Spectral width")
+                && has("Target gain") && !has("Threshold offset") && Find(root, ControlType.ComboBox, "Linear phase resolution") != null ? "" : null);
+            Expect("the focus stays on spectral dynamics", Stop(Focus(handle)) == "ComboBox \"Spectral dynamics\"", log, ref failures);
+            Expect("the row: " + Rows(root)[1], Rows(root)[1].Contains("spectral to -9.5 dB"), log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("spectral dynamics are undone", () => !has("Spectral threshold") && has("Threshold offset") && Find(root, ControlType.ComboBox, "Linear phase resolution") == null ? "" : null);
+            Expect("spectral dynamics, and undone", true, log, ref failures);
             Until("the movement of the gain is shown", () => Find(root, ControlType.Text, "Gain moves by -3.2 dB"));
             foreach (var k in new[] { new { shift = true, ctrl = false, what = "Detector(1)" }, new { shift = false, ctrl = true, what = "Band(1)" },
                                       new { shift = true, ctrl = true, what = "BandDynamics(1)" } })

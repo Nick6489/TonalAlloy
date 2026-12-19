@@ -4,7 +4,8 @@
 use crate::app::id_of_command;
 use crate::model::{
     self, ATTACK_STEPS, BYPASSED, Band, FREQUENCY_STEPS, GAIN_STEPS, Instance, OFF, ON, Q_STEPS,
-    RELEASE_STEPS, RMS_STEPS, SCALE_STEPS, Steps, Values, real_slope, set_band, uses, uses_dynamic,
+    RELEASE_STEPS, RMS_STEPS, SCALE_STEPS, Steps, Values, WIDTH_STEPS, real_slope, set_band, uses,
+    uses_dynamic,
 };
 use crate::speech::say;
 use exact_slider::{ExactSlider, Mapping};
@@ -286,9 +287,12 @@ fn sentence(name: &str) -> String {
 }
 
 /// How the dynamics look: in the order of the Tab key, the second half in a column of its own.
-const DYNAMIC_ROWS: [[usize; 11]; 2] = [
+const DYNAMIC_ROWS: [[usize; 14]; 2] = [
     [
         TARGET_GAIN,
+        SPECTRAL,
+        SPECTRAL_THRESHOLD,
+        SPECTRAL_WIDTH,
         THRESHOLD_MODE,
         THRESHOLD_REFERENCE,
         THRESHOLD,
@@ -313,6 +317,9 @@ const DYNAMIC_ROWS: [[usize; 11]; 2] = [
         DETECTOR_Q,
         // the rest of the array
         0,
+        0,
+        0,
+        0,
     ],
 ];
 
@@ -323,6 +330,7 @@ fn look_of(field: usize) -> Look {
         ATTACK => (0.01, 2, ATTACK_STEPS),
         RELEASE => (0.01, 2, RELEASE_STEPS),
         RMS_LENGTH => (0.01, 2, RMS_STEPS),
+        SPECTRAL_WIDTH => (0.001, 3, WIDTH_STEPS),
         KNEE_SCALE | SMOOTHNESS | RMS_MIX => (0.01, 2, SCALE_STEPS),
         _ => (0.01, 2, GAIN_STEPS),
     };
@@ -1139,11 +1147,14 @@ impl Page {
         enable(&self.switches[0].1, !is_linear);
         let (_, label, control) = &self.phase[1];
         let (_, dynamics) = &self.switches[3];
-        if control.is_shown() != is_linear {
+        // spectral dynamics use the same filter, whatever the phase is
+        let is_spectral = (0..model::BANDS).any(|b| values[of_band(b, SPECTRAL)] >= 0.5);
+        let has_resolution = is_linear || is_spectral;
+        if control.is_shown() != has_resolution || dynamics.is_shown() != is_linear {
             // a hidden control cannot keep the focus
-            let lost = !is_linear && (control.has_focus() || dynamics.has_focus());
-            label.show(is_linear);
-            control.show(is_linear);
+            let lost = !has_resolution && control.has_focus() || !is_linear && dynamics.has_focus();
+            label.show(has_resolution);
+            control.show(has_resolution);
             dynamics.show(is_linear);
             self.panel.layout();
             if lost {

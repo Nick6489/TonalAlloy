@@ -45,6 +45,7 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 | What | ZL Equalizer 2 | Tonal Alloy |
 |---|---|---|
 | Relative and automatic thresholds | Updated once per block, so the result depends on the block size of the host | Updated for every sample. Equal to ZL Equalizer 2 at a block size of 1. |
+| Spectral dynamics | None | A choice for each band |
 | Frequency, Q and gain of a dynamic band | Jump | Move like those of a static one |
 | External sidechain | One switch for all bands | A choice for each band |
 | A sidechain that is asked for but not connected | The detectors hear the input instead | They hear silence |
