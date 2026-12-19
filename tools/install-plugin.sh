@@ -2,8 +2,11 @@
 # Builds the plugin and the editor on Windows and puts them into a folder.
 # Usage: tools/install-plugin.sh <folder>     for example: tools/install-plugin.sh /c/vst
 set -euo pipefail
-folder="${1:?folder}"
+mkdir -p "${1:?folder}"
+folder="$(cd "$1" && pwd)"
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# Cargo takes the settings in .cargo from the folder it runs in
+cd "$root"
 name="Tonal Alloy"
 # wxWidgets and Prism need CMake, which Visual Studio has but does not put on the path
 if ! command -v cmake >/dev/null; then

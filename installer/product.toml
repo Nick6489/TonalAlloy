@@ -1,0 +1,46 @@
+# What an installer needs to know about Tonal Alloy. Paths in `files` are relative to the folder that
+# tools/release.py makes. The version is that of the program files.
+
+[product]
+name = "Tonal Alloy"
+publisher = "Nick Giannak III and contributors"
+website = "https://github.com/Nick6489/TonalAlloy"
+license = "LICENSE.txt"
+# Ties all versions together for Windows Installer. It never changes.
+upgrade_code = "CC25A16F-4BA7-41A1-B370-FE6504F4F373"
+architectures = ["x64"]
+scope = "machine"
+
+[editor]
+# The plugins read this folder from the registry, so it has to be written for all users, in the part
+# for 64 bits. docs/development-plan.md says more.
+files = ["Tonal Alloy Editor.exe"]
+folder = '{ProgramFiles}\Tonal Alloy'
+registry_key = 'HKEY_LOCAL_MACHINE\Software\Tonal Alloy'
+registry_value = "InstallFolder"
+start_menu = "Tonal Alloy Editor"
+
+[[plugins]]
+format = "VST3"
+files = ['VST3\Tonal Alloy.vst3']
+folder = '{CommonProgramFiles}\VST3'
+
+[[plugins]]
+format = "CLAP"
+files = ['CLAP\Tonal Alloy.clap']
+folder = '{CommonProgramFiles}\CLAP'
+
+[documents]
+files = ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "ATTRIBUTION.md"]
+folder = '{ProgramFiles}\Tonal Alloy'
+
+# For every user, not for all at once. Only files of these names are ours.
+[presets]
+files = ['VST3 Presets\Nick Giannak III and contributors\Tonal Alloy\*.vstpreset']
+folder = '{Documents}\VST3 Presets\Nick Giannak III and contributors\Tonal Alloy'
+
+# In the settings of every JAWS version, where it also has to be compiled.
+[jaws]
+script = 'JAWS\Tonal Alloy Editor.jss'
+program = "Tonal Alloy Editor.exe"
+reason = "Without it, JAWS speaks the old value of a slider on Up Arrow and Down Arrow."

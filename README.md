@@ -6,6 +6,19 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 
 Tonal Alloy runs on Windows, as VST3 and CLAP, with an editor of its own. macOS and Linux are not supported yet.
 
+## Install
+
+Tonal Alloy needs 64-bit Windows 10 or 11, and a host for VST3 or CLAP plugins, such as REAPER. Nothing else has to be installed.
+
+1. Download the `.msi` file from the [releases](https://github.com/Nick6489/TonalAlloy/releases) of this project.
+2. Close your host, so that no plugin is in use.
+3. Open the file and follow the installer. It puts the plugins where hosts look for them, together with the editor, the factory presets and, if you use it, the [script for JAWS](#jaws).
+4. Start your host and let it scan for new plugins.
+
+**Windows will warn you about an unknown publisher.** The files are not signed yet, because a certificate costs money every year. SmartScreen may say "Windows protected your PC": choose More info, and then Run anyway. The question whether the installer may make changes names the publisher as unknown, too. Only go on if the file is from the address above.
+
+To update, install the newer version over the old one. To remove Tonal Alloy, use Installed apps in the Windows settings. Your projects and your own presets stay.
+
 ## What works today
 
 - 24 bands, each on stereo, left, right, mid or side.
@@ -126,9 +139,11 @@ To match the sound of one recording to another, use [Tone Trace](https://github.
 
 ### JAWS
 
-With JAWS, Up Arrow and Down Arrow on a slider speak the value before the key. Left, Right, Page Up and Page Down speak the right one. JAWS reads its own memory of the slider there before it is up to date, which a program cannot change. NVDA is not affected. A small script in [jaws](jaws) fixes it, for this editor only:
+With JAWS, Up Arrow and Down Arrow on a slider speak the value before the key. Left, Right, Page Up and Page Down speak the right one. JAWS reads its own memory of the slider there before it is up to date, which a program cannot change. NVDA is not affected.
 
-1. Copy `Tonal Alloy Editor.jss` to your JAWS settings: `%APPDATA%\Freedom Scientific\JAWS\<version>\Settings\<language>`, for example `2027\Settings\enu`.
+A small script fixes it, for this editor only. The installer offers it when it finds JAWS, and you should leave it on. If you get JAWS later, run the installer again. To add the script by hand:
+
+1. Copy `Tonal Alloy Editor.jss` from [jaws](jaws) to your JAWS settings: `%APPDATA%\Freedom Scientific\JAWS\<version>\Settings\<language>`, for example `2027\Settings\enu`.
 2. Start JAWS and the editor, press Insert+0 to open the script, and Ctrl+S to compile it.
 3. Switch to another program and back.
 
@@ -274,7 +289,7 @@ The last one measures what linear phase does to dynamic bands, and writes three 
 
 To compare with the original C++ code yourself, see [tools/reference-harness](tools/reference-harness/README.md).
 
-To build the plugin and its editor on Windows and put them in a folder your host scans, run `bash tools/install-plugin.sh <folder>`. This needs the C++ tools of Visual Studio with CMake. The first build takes several minutes, because it includes wxWidgets.
+To build the plugin and its editor on Windows and put them in a folder your host scans, run `bash tools/install-plugin.sh <folder>`. `python tools/release.py` puts everything that an installer needs into `target/dist`, and checks it. [installer/product.toml](installer/product.toml) says what belongs where. This needs the C++ tools of Visual Studio with CMake. The first build takes several minutes, because it includes wxWidgets.
 
 ## License
 

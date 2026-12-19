@@ -227,6 +227,10 @@ The plugin looks for `Tonal Alloy Editor.exe` in its own folder and up to four f
 
 The installer and all versions that begin with 1 rely on these names, so they never change.
 
+The Visual C++ runtime is inside the plugin and the editor, because a clean Windows does not have it. `.cargo/config.toml` says so, also to the C++ parts.
+
+The editor frees its timer and its connection to the screen reader while its window closes. Before that, they were freed when the thread ended, and wxWidgets was already gone: every time, the editor crashed after its window had closed. Nobody saw it, since Windows only took a second to write its report. The window check now looks at the exit code.
+
 The helper application is the program `Tonal Alloy Editor`.
 
 - **One editor for all instances, with a tab for each.** A tab is called after the number and name of its track, and the tabs are in the order of the tracks. Every instance joins by itself when the host activates it. A crash of the editor affects no audio, because each plugin holds its own state, and a new editor finds all instances again within about a second.

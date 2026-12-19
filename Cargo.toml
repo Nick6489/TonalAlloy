@@ -26,6 +26,10 @@ needless_range_loop = "allow"
 [profile.release]
 codegen-units = 1
 
+# Enough for the line numbers of a crash. Everything would take many gigabytes
+[profile.dev]
+debug = "line-tables-only"
+
 # The tests run long signals through per-sample designs.
 [profile.test]
 opt-level = 2

@@ -28,15 +28,17 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked ${{ matrix.without }} -- -D warnings
       - run: cargo test --workspace --locked ${{ matrix.without }}
       # as the null test against ZL Equalizer 2 needs it
       - run: cargo test --locked -p tonal-alloy-dsp --features reference-detectors
+      - name: Build what an installer needs
+        if: runner.os == 'Windows'
+        run: python tools/release.py
       - name: Check the editor's window
         if: runner.os == 'Windows'
         run: |
-          cargo build --release --locked -p tonal-alloy-editor
           cargo build --release --locked -p tonal-alloy-protocol --example fake_plugin
-          powershell -NoProfile -ExecutionPolicy Bypass -File tools/editor-check/check.ps1 target/release/tonal-alloy-editor.exe target/release/examples/fake_plugin.exe
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/editor-check/check.ps1 "target/dist/Tonal Alloy Editor.exe" target/release/examples/fake_plugin.exe

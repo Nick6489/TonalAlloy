@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What Windows shows as the details of the plugin. The build passes the version in.
+#include <winver.h>
+
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // English, Unicode
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Nick Giannak III and contributors"
+            VALUE "FileDescription", "Tonal Alloy (VST3 and CLAP)"
+            VALUE "FileVersion", VERSION_TEXT
+            VALUE "InternalName", "tonal_alloy_plugin"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Nick Giannak III and contributors. License: AGPL-3.0-only."
+            VALUE "OriginalFilename", "tonal_alloy_plugin.dll"
+            VALUE "ProductName", "Tonal Alloy"
+            VALUE "ProductVersion", VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
