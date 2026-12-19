@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Files that Tone Trace 1.3 wrote, and files that are none of its curves.
+//! Files that Tone Trace 1.3 and the coming version 2 wrote, and files that are none of its curves.
 
 use std::f64::consts::TAU;
 use tonal_alloy_curve::{Curve, Source, choices, fits, read};
@@ -7,6 +7,13 @@ use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Response, design};
 
 const MODEL: &[u8] = include_bytes!("files/voice.ttm");
 const IMPULSE: &[u8] = include_bytes!("files/voice-48000.wav");
+/// The same model with edits: a strength of 70 %, a sharpness of 1.2, a gain of -1.5 dB, a range from
+/// 40 Hz to 16 kHz, and two bands moved. Then what Tone Trace makes of exactly that.
+const EDITED: &[u8] = include_bytes!("files/edited.ttm");
+const EDITED_IMPULSE: &[u8] = include_bytes!("files/edited-48000.wav");
+
+/// Measured: 0.40 dB. The points of the two are up to half of 1/36 octave apart.
+const EDITED_LIMIT_DB: f64 = 0.45;
 
 fn at(curve: &Curve, hz: f64) -> f64 {
     let near = |a: &&(f64, f64), b: &&(f64, f64)| {
@@ -30,8 +37,31 @@ fn both_kinds_of_files_hold_the_same_curve() {
 }
 
 #[test]
+fn a_model_with_edits_holds_what_is_heard() {
+    let (model, impulse) = (read(EDITED).unwrap(), read(EDITED_IMPULSE).unwrap());
+    assert_eq!((model.source, model.points.len()), (Source::Finished, 361));
+    let mut worst = (0.0f64, 0.0);
+    for (hz, db) in &model.points {
+        let off = (db - at(&impulse, *hz)).abs();
+        if off > worst.0 {
+            worst = (off, *hz);
+        }
+    }
+    assert!(worst.0 < EDITED_LIMIT_DB, "{worst:?}");
+    // and that is something else than what was learned
+    let learned = read(MODEL).unwrap();
+    assert!((at(&model, 30.0) - at(&learned, 30.0)).abs() > 1.0);
+}
+
+#[test]
 fn bands_come_as_close_as_they_say() {
-    for file in [MODEL, IMPULSE] {
+    // the edited one breaks off at 16 kHz in one step, which 8 bands miss by 2.14 dB
+    // and 4 bands need one of 11.3 dB for
+    for (file, largest_db, typical_db, most_db) in [
+        (MODEL, 1.1, 0.35, 10.0),
+        (IMPULSE, 1.1, 0.35, 10.0),
+        (EDITED, 2.3, 0.45, 12.0),
+    ] {
         let curve = read(file).unwrap();
         let all = fits(&curve, 24);
         assert!(all.is_sorted_by(|a, b| a.typical_db > b.typical_db));
@@ -50,8 +80,7 @@ fn bands_come_as_close_as_they_say() {
                         .iter()
                         .map(|f| f.response(TAU * hz / 48_000.0).db())
                         .sum();
-                    // between the points that were compared it may be a little more
-                    assert!((got - want).abs() < fit.largest_db + 0.35, "{hz} Hz");
+                    assert!((got - want).abs() < fit.largest_db + 1e-9, "{hz} Hz");
                 }
             }
             // low to high, after the overall gain
@@ -65,9 +94,9 @@ fn bands_come_as_close_as_they_say() {
             );
         }
         let eight = some.iter().find(|f| f.bands.len() == 8).unwrap();
-        assert!(eight.largest_db < 1.1 && eight.typical_db < 0.35);
+        assert!(eight.largest_db < largest_db && eight.typical_db < typical_db);
         // no band works hard against another
-        let is_gentle = |b: &FilterSpec| b.gain_db.abs() < 10.0;
+        let is_gentle = |b: &FilterSpec| b.gain_db.abs() < most_db;
         assert!(some.iter().all(|f| f.bands.iter().all(is_gentle)));
     }
 }
@@ -129,6 +158,14 @@ fn there_are_never_more_bands_than_asked_for() {
 #[test]
 fn other_files_are_refused_with_a_reason() {
     let good = String::from_utf8(MODEL.to_vec()).unwrap();
+    let edited = String::from_utf8(EDITED.to_vec()).unwrap();
+    // sections of later versions are skipped
+    let later = edited.replacen(
+        "section curve",
+        "section news 1\nhello world\nsection curve",
+        1,
+    );
+    assert_eq!(read(later.as_bytes()), read(EDITED));
     let recording = {
         // the same file with its peak in the middle
         let mut wave = IMPULSE.to_vec();
@@ -149,7 +186,24 @@ fn other_files_are_refused_with_a_reason() {
             b"20,1.5\n25,1.25\n30,0\n".to_vec(),
             "spectrum of a recording",
         ),
-        (good.replacen("Model 1", "Model 2", 1).into(), "newer"),
+        (good.replacen("Model 1", "Model 3", 1).into(), "newer"),
+        (
+            good.replacen("Model 1", "Model 2", 1).into(),
+            "finished curve",
+        ),
+        (edited.replacen("Model 2", "Model 1", 1).into(), "damaged"),
+        (
+            edited.replacen("curve 361", "curve 362", 1).into(),
+            "damaged",
+        ),
+        (
+            edited.replacen("curve 361", "curve 360", 1).into(),
+            "damaged",
+        ),
+        (
+            edited.replacen("settings 7", "settings 999", 1).into(),
+            "damaged",
+        ),
         (good.replacen("nodes 300", "nodes 301", 1).into(), "damaged"),
         (
             good.replacen("resolution", "revolution", 1).into(),

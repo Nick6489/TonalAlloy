@@ -407,8 +407,9 @@ impl App {
         }
         let mut message = format!("How many bands for {name}? Your other bands stay as they are.");
         if found.source == Source::Model {
-            message += "\n\nThis file has no Correction Strength and no changes made by hand. To get \
-                        exactly what you hear in Tone Trace, export its impulse response.";
+            message += "\n\nThis file holds only what Tone Trace has learned, without your edits. To get \
+                        exactly what you hear in Tone Trace, include them when you export the model, \
+                        or export the impulse response.";
         }
         let Some(fit) = self.choose_fit(&fits, &message) else {
             return;

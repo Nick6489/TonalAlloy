@@ -87,9 +87,23 @@ fn finish(problem: &Problem, mut found: Vec<FilterSpec>) -> Fit {
         .enumerate()
         .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
         .expect("there are points");
+    let mut worst = (largest.abs(), problem.hz[at]);
+    // and at the points of the curve itself: where it breaks off, the ones compared so far may lie on
+    // both sides of the step
+    let filters: Vec<_> = found
+        .iter()
+        .map(|b| design::<DirectForm>(&b.sanitized(), problem.rate))
+        .collect();
+    for (hz, want) in &problem.points {
+        let w = TAU * hz / problem.rate;
+        let got: f64 = filters.iter().map(|f| f.response(w).db()).sum();
+        if (got - want).abs() > worst.0 {
+            worst = ((got - want).abs(), *hz);
+        }
+    }
     Fit {
-        largest_db: largest.abs(),
-        largest_at_hz: problem.hz[at],
+        largest_db: worst.0,
+        largest_at_hz: worst.1,
         typical_db: (sum_of_squares(&rest) / rest.len() as f64).sqrt(),
         bands: found,
     }
@@ -108,6 +122,8 @@ struct Problem {
     rate: f64,
     hz: Vec<f64>,
     target: Vec<f64>,
+    /// The points of the curve itself, where it is compared.
+    points: Vec<(f64, f64)>,
 }
 
 fn sum_of_squares(x: &[f64]) -> f64 {
@@ -148,7 +164,9 @@ impl Problem {
         let (low, high) = match curve.source {
             // a model goes on with its first and last gain
             Source::Model => RANGE_HZ,
-            Source::ImpulseResponse => (first.max(RANGE_HZ.0), last.min(RANGE_HZ.1)),
+            Source::Finished | Source::ImpulseResponse => {
+                (first.max(RANGE_HZ.0), last.min(RANGE_HZ.1))
+            }
         };
         let high = high.min(0.45 * rate);
         let count = ((high / low).log2() * PER_OCTAVE).ceil();
@@ -156,7 +174,14 @@ impl Problem {
             .map(|i| low * (high / low).powf(i as f64 / count))
             .collect();
         let target = hz.iter().map(|hz| gain_at(&curve.points, *hz)).collect();
-        Self { rate, hz, target }
+        let is_compared = |p: &&(f64, f64)| (low..=high).contains(&p.0);
+        let points = curve.points.iter().filter(is_compared).copied().collect();
+        Self {
+            rate,
+            hz,
+            target,
+            points,
+        }
     }
 
     fn gains(&self, band: &FilterSpec) -> Vec<f64> {

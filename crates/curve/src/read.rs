@@ -11,6 +11,8 @@ pub enum Source {
     /// A correction model of Tone Trace, `.ttm`: what it has learned, before Correction Strength
     /// and the changes by hand.
     Model,
+    /// The same with the changes made by hand, as Tone Trace 2 can write it: the curve that is heard.
+    Finished,
     /// An impulse response, `.wav`: all that a linear equalizer does, at one sample rate.
     ImpulseResponse,
 }
@@ -86,43 +88,72 @@ const DAMAGED: &str = "This correction model is damaged.";
 // ---- .ttm
 
 fn model(text: &str) -> Result<Curve, String> {
-    let mut words = text.split_ascii_whitespace();
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let mut after = |name: &str| -> Result<&str, String> {
-        match (words.next(), words.next()) {
-            (Some(n), Some(value)) if n == name => Ok(value),
-            _ => Err(DAMAGED.into()),
-        }
+        let (key, value) = lines.next().and_then(|l| l.split_once(' ')).unzip();
+        value.filter(|_| key == Some(name)).ok_or(DAMAGED.into())
     };
-    if after("ToneTraceModel")? != "1" {
+    let version = after("ToneTraceModel")?.trim();
+    if version != "1" && version != "2" {
         return Err("This correction model is of a newer Tone Trace and not known yet.".into());
     }
-    after("mode")?;
-    after("range")?;
-    let mut words = words.skip(1);
-    if words.next() != Some("resolution") {
-        return Err(DAMAGED.into());
+    for name in ["mode", "range", "resolution"] {
+        after(name)?;
     }
-    let mut words = words.skip(1);
-    if words.next() != Some("nodes") {
-        return Err(DAMAGED.into());
+    let count = after("nodes")?.trim().parse().map_err(|_| DAMAGED)?;
+    let learned = points::<3>(&mut lines, count)?;
+    if version == "1" {
+        return match lines.next() {
+            None => checked(learned, Source::Model),
+            Some(_) => Err(DAMAGED.into()),
+        };
     }
-    let count: usize = words.next().and_then(|w| w.parse().ok()).ok_or(DAMAGED)?;
-    let numbers: Option<Vec<f64>> = words.map(|w| w.parse().ok()).collect();
-    let numbers = numbers.ok_or(DAMAGED)?;
-    let (nodes, rest) = numbers.as_chunks::<3>();
-    let points: Vec<_> = nodes.iter().map(|[hz, db, _]| (*hz, *db)).collect();
+    // the settings are for Tone Trace. The curve that it makes of everything is for other programs
+    let mut curve = None;
+    while let Some(line) = lines.next() {
+        let words: Vec<_> = line.split_ascii_whitespace().collect();
+        let ["section", name, count] = words[..] else {
+            return Err(DAMAGED.into());
+        };
+        let count: usize = count.parse().map_err(|_| DAMAGED)?;
+        if name == "curve" {
+            curve = Some(points::<2>(&mut lines, count)?);
+        } else if (0..count).any(|_| lines.next().is_none()) {
+            return Err(DAMAGED.into());
+        }
+    }
+    let curve = curve.ok_or(
+        "This correction model does not contain its finished curve. In Tone Trace, choose Export \
+         and then Impulse Response, and import that.",
+    )?;
+    checked(curve, Source::Finished)
+}
+
+/// The first two of `N` numbers on each of the next lines: a frequency and a gain.
+fn points<'a, const N: usize>(
+    lines: &mut impl Iterator<Item = &'a str>,
+    count: usize,
+) -> Result<Vec<(f64, f64)>, String> {
+    let mut all = Vec::new();
+    for _ in 0..count {
+        let words = lines.next().ok_or(DAMAGED)?.split_ascii_whitespace();
+        let numbers: Result<Vec<f64>, _> = words.map(str::parse).collect();
+        match numbers.as_deref() {
+            Ok([hz, db, rest @ ..]) if rest.len() + 2 == N => all.push((*hz, *db)),
+            _ => return Err(DAMAGED.into()),
+        }
+    }
+    Ok(all)
+}
+
+fn checked(points: Vec<(f64, f64)>, source: Source) -> Result<Curve, String> {
     let is_rising = points.is_sorted_by(|a, b| a.0 < b.0);
     let is_possible = |(hz, db): &(f64, f64)| *hz > 0.0 && hz.is_finite() && db.abs() <= MAX_DB;
-    if !rest.is_empty()
-        || points.len() != count
-        || points.len() < 2
-        || !is_rising
-        || !points.iter().all(is_possible)
-    {
+    if points.len() < 2 || !is_rising || !points.iter().all(is_possible) {
         return Err(DAMAGED.into());
     }
     Ok(Curve {
-        source: Source::Model,
+        source,
         points,
         sample_rate: None,
     })
