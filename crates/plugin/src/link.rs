@@ -9,6 +9,7 @@
 use crate::engine::Timing;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{JoinHandle, sleep};
@@ -275,25 +276,37 @@ fn retry() -> Duration {
     }
 }
 
+const EDITOR: &str = "Tonal Alloy Editor.exe";
+/// Where the installer says which folder the editor is in, below `HKEY_LOCAL_MACHINE` and in its part
+/// for 64 bits. Installers of other versions rely on it, so it never changes.
+const INSTALL_KEY: &str = r"Software\Tonal Alloy";
+const INSTALL_VALUE: &str = "InstallFolder";
+
+/// The editor beside the library, or in a folder above it, since a VST3 plugin sits deep in a bundle.
+/// That one belongs to this plugin, so it comes before the one that was installed.
+fn find_editor(library: &Path, installed: Option<&str>) -> Option<PathBuf> {
+    let near = library.ancestors().skip(1).take(5);
+    let installed = installed
+        .map(Path::new)
+        .filter(|folder| folder.is_absolute());
+    near.chain(installed)
+        .map(|folder| folder.join(EDITOR))
+        .find(|file| file.is_file())
+}
+
 /// Starts the editor for an instance. If one is running already, the new one hands it the
 /// instance and ends.
 #[cfg(windows)]
 pub fn open_editor(instance: u64) -> Result<(), String> {
-    const FILE: &str = "Tonal Alloy Editor.exe";
     let library = crate::window::library_path();
-    // beside the library, or in a folder above it: a VST3 plugin sits deep in a bundle
-    let editor = library
-        .ancestors()
-        .skip(1)
-        .take(5)
-        .map(|folder| folder.join(FILE))
-        .find(|file| file.is_file())
-        .ok_or_else(|| {
-            format!(
-                "{FILE} is missing. It belongs in the same folder as the plugin, or above it:\n{}",
-                library.display()
-            )
-        })?;
+    let installed = crate::window::machine_setting(INSTALL_KEY, INSTALL_VALUE);
+    let editor = find_editor(&library, installed.as_deref()).ok_or_else(|| {
+        format!(
+            "{EDITOR} is missing. Please install Tonal Alloy again. If you copied the plugin \
+             yourself, the editor belongs in the same folder, or above it:\n{}",
+            library.display()
+        )
+    })?;
     std::process::Command::new(&editor)
         .arg(instance.to_string())
         .current_dir(editor.parent().unwrap_or(&editor))
@@ -309,6 +322,46 @@ mod tests {
     use std::sync::atomic::AtomicU64;
     use tonal_alloy_protocol::params::{GAIN, Values, of_band};
     use tonal_alloy_protocol::{Listener, connect_to, listen_on};
+
+    #[test]
+    fn the_editor_is_found_near_the_plugin_and_then_where_it_was_installed() {
+        let root = std::env::temp_dir().join(format!("tonal-alloy-find-{}", std::process::id()));
+        let bundle = root.join(r"Common Files\VST3\Tonal Alloy.vst3\Contents\x86_64-win");
+        let (clap, program) = (root.join(r"Common Files\CLAP"), root.join("Program"));
+        for folder in [&bundle, &clap, &program] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let installed = program.join(EDITOR);
+        std::fs::write(&installed, "").unwrap();
+        let plugins = [
+            bundle.join("Tonal Alloy.vst3"),
+            clap.join("Tonal Alloy.clap"),
+        ];
+        let folder = program.to_str();
+        for plugin in &plugins {
+            assert_eq!(find_editor(plugin, None), None);
+            assert_eq!(find_editor(plugin, Some("")), None);
+            // what is not a full path would depend on the folder of the host
+            assert_eq!(find_editor(plugin, Some("Program")), None);
+            assert_eq!(find_editor(plugin, folder).as_ref(), Some(&installed));
+        }
+        let near = root.join("Common Files").join(EDITOR);
+        std::fs::write(&near, "").unwrap();
+        for plugin in &plugins {
+            assert_eq!(find_editor(plugin, folder).as_ref(), Some(&near));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn settings_for_all_users_are_read() {
+        let read = crate::window::machine_setting;
+        let windows = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let root = read(windows, "SystemRoot").expect("every Windows has it");
+        assert!(Path::new(&root).is_dir(), "{root}");
+        assert_eq!(read(windows, "No such value"), None);
+        assert_eq!(read(r"Software\No such key", "InstallFolder"), None);
+    }
 
     #[derive(Default)]
     struct Plugin {

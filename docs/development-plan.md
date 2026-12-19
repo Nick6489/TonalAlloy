@@ -217,6 +217,16 @@ Our needs are narrow: one effect, a fixed parameter list, one native button. Pha
 
 ## Plugin and editor
 
+The plugin looks for `Tonal Alloy Editor.exe` in its own folder and up to four folders above it. If it is not there, it reads the folder from the registry, where the installer writes it for all users:
+
+| | |
+|---|---|
+| Key | `HKEY_LOCAL_MACHINE\Software\Tonal Alloy`, in the part for 64 bits |
+| Value | `InstallFolder`, a text (`REG_SZ`) |
+| Contents | The full path of the folder that contains the editor |
+
+The installer and all versions that begin with 1 rely on these names, so they never change.
+
 The helper application is the program `Tonal Alloy Editor`.
 
 - **One editor for all instances, with a tab for each.** A tab is called after the number and name of its track, and the tabs are in the order of the tracks. Every instance joins by itself when the host activates it. A crash of the editor affects no audio, because each plugin holds its own state, and a new editor finds all instances again within about a second.

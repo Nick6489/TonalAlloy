@@ -8,6 +8,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::{
     ERROR_CANNOT_FIND_WND_CLASS, GetLastError, HMODULE, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -15,6 +16,9 @@ use windows_sys::Win32::Graphics::Gdi::{COLOR_3DFACE, CreateFontIndirectW, Delet
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleFileNameW, GetModuleHandleExW,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
@@ -54,6 +58,28 @@ pub fn library_path() -> PathBuf {
     // SAFETY: the buffer is as long as stated.
     let len = unsafe { GetModuleFileNameW(this_module(), path.as_mut_ptr(), path.len() as u32) };
     OsString::from_wide(&path[..len as usize]).into()
+}
+
+/// A text in the part of the registry that is for all users, and that only administrators change.
+pub fn machine_setting(key: &str, value: &str) -> Option<String> {
+    let (key, value) = (wide(key), wide(value));
+    let mut text = [0u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    // SAFETY: the names end with 0, and the buffer is as long as stated. The function ends the text
+    // with 0 itself, and fails if it does not fit.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let len = text.iter().position(|c| *c == 0)?;
+    (result == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&text[..len]))
 }
 
 /// Runs a function on the thread that created it, whenever its [`Waker`] is used.
