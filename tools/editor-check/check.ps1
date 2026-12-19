@@ -205,10 +205,14 @@ public static class Check {
         if (name.Current.AutomationId == "1001") Until("a proposed name", () => value.Current.Value != "" ? "" : null);
         Thread.Sleep(500);
         var proposed = value.Current.Value;
-        for (int steady = 0; steady < 10; steady++) {
-            if (value.Current.Value != path) { value.SetValue(path); steady = 0; }
-            Thread.Sleep(30);
+        // typed key by key: a name that is only set is shown, but not accepted by every Windows
+        var edit = (IntPtr)name.Current.NativeWindowHandle;
+        if (edit == IntPtr.Zero) value.SetValue(path);
+        else {
+            SendMessage(edit, 0xB1, IntPtr.Zero, (IntPtr)(-1)); // select all
+            foreach (var c in path) PostMessage(edit, 0x102, (IntPtr)c, (IntPtr)1);
         }
+        Until("the typed name, not " + value.Current.Value, () => value.Current.Value == path ? "" : null);
         PostMessage(dialog, 0x111, (IntPtr)1, IntPtr.Zero); // OK
         Until("the dialog closes", () => Window(process, title) != dialog ? "" : null);
         return proposed;
@@ -344,7 +348,14 @@ public static class Check {
                 var before = string.Join("|", Rows(root));
                 PostMessage(handle, 0x111, (IntPtr)6003, IntPtr.Zero); // Export Preset
                 var proposed = ChooseFile(editor.Id, "Export Preset", file);
-                Until("the file", () => System.IO.File.Exists(file) ? "" : null);
+                try { Until("the file", () => System.IO.File.Exists(file) ? "" : null); }
+                catch (Exception) {
+                    var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    foreach (var place in new[] { folder, Environment.CurrentDirectory, home, home + "\\Documents", home + "\\Desktop" })
+                        foreach (var f in System.IO.Directory.GetFiles(place, "*.tonalalloy*")) log("        found " + f);
+                    log("        wanted " + file + ", proposed " + proposed);
+                    throw;
+                }
                 Expect("a preset is exported; the name proposed was " + proposed, proposed.StartsWith("Drums"), log, ref failures);
                 PostMessage(handle, 0x111, (IntPtr)6106, IntPtr.Zero); // Delete
                 Until("one band less", () => Rows(root).Count == 1 ? "" : null);
