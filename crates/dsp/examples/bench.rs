@@ -5,7 +5,10 @@
 use std::hint::black_box;
 use std::time::Instant;
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Realization, Slope, StateVariable};
-use tonal_alloy_dsp::{ParametricFilter, Smoothing};
+use tonal_alloy_dsp::{
+    BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, ParametricFilter, Smoothing,
+    Threshold,
+};
 
 const BLOCK: usize = 512;
 const BLOCKS: usize = 2000;
@@ -55,7 +58,66 @@ fn bench<R: Realization>(name: &str, spec: FilterSpec, bands: usize, ramp: bool)
     println!("{name:28} {best:9.2} ns/frame");
 }
 
+/// Dynamic bands whose gain moves all the time, or rests because the signal stays quiet.
+fn bench_dynamic(name: &str, slope: Slope, bands: usize, threshold_db: f64, is_relative: bool) {
+    let mut eq = Equalizer::<DirectForm>::new(48_000.0, Smoothing::default());
+    for i in 0..bands {
+        let spec = FilterSpec {
+            slope,
+            frequency_hz: 300.0 * (1.0 + 0.3 * i as f64),
+            gain_db: 3.0,
+            q: 1.0,
+            ..FilterSpec::default()
+        };
+        let dynamics = Dynamics {
+            state: DynamicsState::On,
+            target_db: -6.0,
+            threshold: Threshold::Manual(threshold_db),
+            is_relative,
+            filter: FilterSpec {
+                kind: FilterType::BandPass,
+                slope: Slope::Db12,
+                ..spec
+            },
+            ..Dynamics::default()
+        };
+        eq.set_band(i, spec, BandState::On, ChannelMode::Stereo);
+        eq.set_dynamics(i, dynamics);
+    }
+    eq.settle();
+    let mut seed = 1u64;
+    let source: Vec<f64> = (0..BLOCK)
+        .map(|_| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.2
+        })
+        .collect();
+    let (mut l, mut r) = (source.clone(), source.clone());
+    let best = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            for _ in 0..BLOCKS / 4 {
+                l.copy_from_slice(&source);
+                r.copy_from_slice(&source);
+                eq.process(&mut [&mut l, &mut r]);
+                black_box((&l, &r));
+            }
+            start.elapsed().as_secs_f64() * 1e9 / (BLOCK * BLOCKS / 4) as f64
+        })
+        .fold(f64::MAX, f64::min);
+    println!("{name:28} {best:9.2} ns/frame");
+}
+
 fn main() {
+    bench_dynamic("24 bells, moving", Slope::Db12, 24, -40.0, false);
+    bench_dynamic("24 bells, moving, relative", Slope::Db12, 24, -20.0, true);
+    bench_dynamic("24 bells, at rest", Slope::Db12, 24, 0.0, false);
+    bench_dynamic("24 steep bells, moving", Slope::Db48, 24, -40.0, false);
+    if std::env::args().any(|a| a == "dynamic") {
+        return;
+    }
     let peak = FilterSpec {
         frequency_hz: 500.0,
         gain_db: 6.0,

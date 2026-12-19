@@ -16,6 +16,7 @@ Ported to Rust and modified in December 2026:
 | `crates/dsp/src/filter.rs` | `iir_filter/iir/serial_iir.hpp`, in outline |
 | `crates/dsp/src/equalizer.rs` | The order of the channel groups, from `source/zlp/controller.cpp` |
 | `crates/preset/src/lib.rs`, only the import | The preset format and parameter names, from `source/panel/preset_browser/preset_json.cpp` and `source/zlp/zlp_definitions.hpp` |
+| `crates/dsp/src/dynamics.rs` | The detector, its curve, the follower, the averages and the learned threshold, from `dynamic_filter/dynamic_side_handler.hpp`, `../compressor/follower/ps_follower.hpp`, `../histogram/histogram.hpp` and `source/zlp/controller.cpp`. Updates for every sample and all transitions are our own. |
 | `crates/dsp/src/solo.rs` | What a soloed band lets through, from `source/zlp/controller.cpp` |
 
 The files in `crates/design/tests/golden` and `crates/dsp/tests/golden`, and `crates/preset/tests/presets/zl-equalizer-2.json`, are output of the upstream code. `tools/reference-harness` compiles that code but does not contain it.

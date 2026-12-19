@@ -254,6 +254,7 @@ Two findings worth keeping:
 | `crates/curve` | Reads the curves of Tone Trace and finds bands for them | Phase 2, done |
 | `crates/analysis` | Spectrum, loudness | Phase 5 |
 | `tools/reference-harness` | Runs the upstream code | Phase 1, done |
+| `tools/null-test` | Subtracts whole plugins from each other | Phase 2, done |
 
 Crates are created when they have something in them. Parameter identifiers will be fixed numbers, `band · 64 + field`, written out in the source and covered by a test, so that no refactoring can move them.
 
@@ -312,7 +313,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 172 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 676 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 The filter structure is not a parameter yet. All bands run in direct form, the reference's default. The parameter comes when there are more structures to choose from, because adding choices later would move the automation of existing projects.
 
@@ -322,6 +323,25 @@ The filter structure is not a parameter yet. All bands run in direct form, the r
 
 - Import of the [curves of Tone Trace](tone-trace.md) as bands.
 
-Next are the dynamics of Phase 3. Conveniences such as finding bands by frequency come when the features are complete.
+Conveniences such as finding bands by frequency come when the features are complete.
 
 Still missing from Phase 2: finding bands by frequency, factory presets, the editor's button on macOS, the choice of the filter structure, and use in practice over some time.
+
+Phase 3 so far:
+
+- Dynamic gain for every type that has one, with the detector, curve, follower, RMS, relative and automatic thresholds of the reference. [What matches ZL Equalizer 2](zl-parity.md) has the measurements.
+- A detector filter per band, linked to the band or of its own, and a sidechain input in both formats.
+- Frequency, Q and both gains keep moving smoothly while dynamics are on. Switching them on, off or to bypass fades.
+
+The cost, in nanoseconds per stereo frame on the machine named under Performance, where a frame at 48 kHz lasts 20,800:
+
+| Workload | Tonal Alloy |
+|---|---|
+| 24 dynamic bells, all moving | 3,400 |
+| The same with relative thresholds | 4,000 |
+| 24 dynamic bells that rest | 750 |
+| 24 dynamic bells at 48 dB per octave, all moving | 11,600 |
+
+A moving band is designed anew for every sample. The part of the design that only depends on the frequency could be kept, as the reference does. That is for Phase 6, unless it gets in the way before.
+
+Still missing from Phase 3: the parallel form, the pass scale, hearing what the detector hears, a display of the gain as it moves, and other ways to link the channels of a detector.

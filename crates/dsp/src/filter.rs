@@ -31,6 +31,10 @@ pub struct ParametricFilter<R> {
     spec: FilterSpec,
     log_frequency: Ramp,
     gain_db: Glide,
+    /// The gain at position 1, for a filter whose gain follows a detector.
+    target_db: Glide,
+    /// The gain that `cascade` was designed for while it follows one.
+    designed_db: f64,
     log_q: Glide,
     cascade: Cascade<R>,
     state: [ChannelState; MAX_CHANNELS],
@@ -52,6 +56,8 @@ impl<R: Realization> ParametricFilter<R> {
             spec,
             log_frequency: Ramp::at(0.0),
             gain_db: Glide::at(0.0, smoothing.path),
+            target_db: Glide::at(0.0, smoothing.path),
+            designed_db: 0.0,
             log_q: Glide::at(0.0, smoothing.path),
             cascade: Cascade::default(),
             state: [[[0.0; 2]; MAX_SECTIONS]; MAX_CHANNELS],
@@ -105,6 +111,17 @@ impl<R: Realization> ParametricFilter<R> {
         self.log_q.go(spec.q.log2(), q * self.sample_rate);
     }
 
+    /// Sets the gain at position 1 of a detector, in dB.
+    pub(crate) fn set_target(&mut self, db: f64) {
+        self.target_db
+            .go(db, self.smoothing.gain * self.sample_rate);
+    }
+
+    /// The same at once.
+    pub(crate) fn jump_target(&mut self, db: f64) {
+        self.target_db = Glide::at(db, self.smoothing.path);
+    }
+
     /// Filters one or two channels of equal length in place.
     ///
     /// # Panics
@@ -132,6 +149,74 @@ impl<R: Realization> ParametricFilter<R> {
             }
             self.settle(io.each_mut().map(|c| &mut c[start..end]));
             start = end;
+        }
+    }
+
+    /// Filters with a gain that is, for every sample, at the given position between the filter's
+    /// own gain and its target.
+    pub(crate) fn run_between<const C: usize>(
+        &mut self,
+        mut io: [&mut [f64]; C],
+        positions: &[f64],
+    ) {
+        let len = io[0].len();
+        for start in (0..len).step_by(CHUNK) {
+            let end = (start + CHUNK).min(len);
+            for n in start..end {
+                let is_gliding = self.log_frequency.remaining() > 0 || self.log_q.is_moving();
+                let (own, target) = (self.gain_db.next(), self.target_db.next());
+                let gain_db = own + positions[n] * (target - own);
+                let (log_frequency, log_q) = (self.log_frequency.next(), self.log_q.next());
+                // a difference of -190 dB is not worth a design
+                if is_gliding || (gain_db - self.designed_db).abs() > 1e-9 {
+                    let is_there = self.log_frequency.remaining() == 0 && !self.log_q.is_moving();
+                    let now = if is_there {
+                        FilterSpec {
+                            gain_db,
+                            ..self.spec
+                        }
+                    } else {
+                        FilterSpec {
+                            frequency_hz: log_frequency.exp2(),
+                            gain_db,
+                            q: log_q.exp2(),
+                            ..self.spec
+                        }
+                    };
+                    self.cascade = design(&now, self.sample_rate);
+                    self.designed_db = gain_db;
+                }
+                self.tick(&mut io, n);
+            }
+            self.settle(io.each_mut().map(|c| &mut c[start..end]));
+        }
+    }
+
+    /// Makes sure that the next sample gets a filter for its gain, whoever designed the last.
+    pub(crate) fn invalidate(&mut self) {
+        self.designed_db = f64::INFINITY;
+    }
+
+    /// Designs the filter for rest, after its gain has followed a detector.
+    pub(crate) fn redesign(&mut self) {
+        if !self.is_moving() {
+            self.cascade = design(&self.spec, self.sample_rate);
+        }
+    }
+
+    /// One sample through all sections.
+    fn tick<const C: usize>(&mut self, io: &mut [&mut [f64]; C], n: usize) {
+        let first = self.cascade.is_first_order();
+        for c in 0..C {
+            let mut x = io[c][n];
+            for (section, state) in self.cascade.sections().iter().zip(&mut self.state[c]) {
+                x = if first {
+                    section.tick_first(x, state)
+                } else {
+                    section.tick(x, state)
+                };
+            }
+            io[c][n] = x;
         }
     }
 
@@ -165,7 +250,7 @@ impl<R: Realization> ParametricFilter<R> {
     /// Designs the filter anew for every sample. Coefficients are never interpolated: every
     /// set that runs is a designed, stable one. Stops when the values arrive, and returns how
     /// far it came.
-    fn run_moving<const C: usize>(&mut self, io: [&mut [f64]; C]) -> usize {
+    fn run_moving<const C: usize>(&mut self, mut io: [&mut [f64]; C]) -> usize {
         let len = io[0].len();
         for n in 0..len {
             let now = FilterSpec {
@@ -180,18 +265,7 @@ impl<R: Realization> ParametricFilter<R> {
                 // exactly the values asked for, not their logarithms' round trip
                 design(&self.spec, self.sample_rate)
             };
-            let first = self.cascade.is_first_order();
-            for c in 0..C {
-                let mut x = io[c][n];
-                for (section, state) in self.cascade.sections().iter().zip(&mut self.state[c]) {
-                    x = if first {
-                        section.tick_first(x, state)
-                    } else {
-                        section.tick(x, state)
-                    };
-                }
-                io[c][n] = x;
-            }
+            self.tick(&mut io, n);
             if !self.is_moving() {
                 return n + 1;
             }

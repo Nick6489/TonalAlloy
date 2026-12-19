@@ -18,20 +18,30 @@ Measured on 18 December 2026, worst case of each group:
 |---|---|---|
 | Each of the 11 types at each of the 7 slopes | 77 | -272 dB |
 | One control at a time: sample rate, channel mode, gain scale, output gain, polarity, bypassed band, extreme frequency and Q | 39 | -213 dB |
-| Random setups, stereo | 300 | -172 dB |
-| Random setups, mono | 100 | -176 dB |
-| Random setups with a gain scale | 100 | -127 dB |
-| ZL Equalizer 2 in state variable form | 60 | -196 dB |
+| Random setups, stereo | 300 | -151 dB |
+| Random setups, mono | 100 | -100 dB |
+| Random setups with a gain scale | 100 | -135 dB |
+| ZL Equalizer 2 in state variable form | 60 | -187 dB |
 | Bypass of the equalizer | 2 | nothing |
+| Dynamics, one setting at a time, also with the sidechain | 42 | -166 dB |
+| Dynamics, random setups, stereo, half of them with the sidechain | 150 | -198 dB |
+| Dynamics, random setups, mono | 60 | -195 dB |
+| Dynamics with RMS | 60 | -149 dB |
+| Dynamics with relative and automatic thresholds, blocks of one sample | 60 | -201 dB |
 
-The gain scale leaves more because ZL Equalizer 2 calculates it in single precision.
+The gain scale and RMS leave more because ZL Equalizer 2 calculates them in single precision. The mono figure comes from one low pass at 32 Hz at 192 kHz, whose poles are so close to 1 that the last digit of a coefficient shows. The other setups of that kind are near -150 dB or below.
 
-**Imported presets** go through the preset reader instead of taking the exact values. At worst -110 dB is left over every group above and the one in parallel form below, because the import rounds 9.139999 back to the 9.14 that was meant.
+The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
+
+**Imported presets** go through the preset reader instead of taking the exact values. At worst -97 dB is left, in that same low pass, and -116 dB otherwise, because the import rounds 9.139999 back to the 9.14 that was meant. Dynamics are imported, too.
 
 ## Different on purpose
 
 | What | ZL Equalizer 2 | Tonal Alloy |
 |---|---|---|
+| Relative and automatic thresholds | Updated once per block, so the result depends on the block size of the host | Updated for every sample. Equal to ZL Equalizer 2 at a block size of 1. |
+| Frequency, Q and gain of a dynamic band | Jump | Move like those of a static one |
+| External sidechain | One switch for all bands | A choice for each band |
 | A setting that moves | 1 ms ramps; type, slope and bypass switch at once | 10 to 20 ms paths and fades without clicks. A second later both null again at -296 dB. |
 | Output gain | Moves by a factor of 1 in half a second, so +30 dB take 15 seconds | Moves as fast as the gain of a band |
 | Automatic gain | Clips at 0 dBFS | Never clips. Not built yet. |
@@ -41,7 +51,7 @@ The gain scale leaves more because ZL Equalizer 2 calculates it in single precis
 | What | State |
 |---|---|
 | Parallel form | Bells up to 24 dB per octave and shelves up to 12 sound different there, even a single one: about -20 dB is left. All other bands null, at -197 dB. Planned for Phase 3. |
-| Dynamics, pass scale, external sidechain | Planned for Phase 3 |
+| Pass scale | Planned for Phase 3 |
 | Matched, mixed and zero phase | Planned for Phase 4 |
 | Static and automatic gain compensation | Planned for Phase 5 |
 | Output of only left, right, mid or side | Not planned yet |

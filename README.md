@@ -4,7 +4,7 @@
 
 Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, mastering, restoration and broadcasting, with a native, fully accessible interface. It is written in Rust and based on the filter design of [ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer).
 
-**This is an early version.** The plugin works as a static equalizer in VST3 and CLAP on Windows, with its editor. Dynamic bands come next. Projects saved now may not load in later versions.
+**This is an early version.** The plugin works as a static and dynamic equalizer in VST3 and CLAP on Windows, with its editor. Projects saved now may not load in later versions.
 
 ## What works today
 
@@ -12,6 +12,7 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - 11 filter types with slopes from 6 to 96 dB per octave.
 - A response that follows the analog prototype up to the top of the spectrum.
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
+- Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
 
@@ -30,6 +31,7 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+D | Duplicate |
 | Delete in the list, or Ctrl+Delete | Delete the band |
 | Ctrl+I | Invert the gain |
+| Ctrl+T | Switch the dynamics of the band on or off |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy a band, paste it as a new one, also in another tab |
 | Ctrl+S | Export everything as a preset file |
@@ -43,9 +45,12 @@ The arrow keys and Page Up and Page Down move a slider by the same amount at eve
 | Slider | Ctrl+Shift+arrow | Shift+arrow | Arrow | Page Up, Page Down | Shift+Page Up, Page Down |
 |---|---|---|---|---|---|
 | Frequency | 0.1 Hz | 1 Hz | 10 Hz | 100 Hz | 1000 Hz |
-| Gain, output gain | 0.01 dB | 0.1 dB | 0.5 dB | 3 dB | 10 dB |
+| Gain, output gain, thresholds, knee | 0.01 dB | 0.1 dB | 0.5 dB | 3 dB | 10 dB |
 | Q | 0.001 | 0.01 | 0.1 | 1 | 5 |
-| Gain scale | 0.01 % | 0.1 % | 1 % | 10 % | 50 % |
+| Gain scale and other percentages | 0.01 % | 0.1 % | 1 % | 10 % | 50 % |
+| Attack | 0.01 ms | 0.1 ms | 1 ms | 10 ms | 100 ms |
+| Release | 0.1 ms | 1 ms | 10 ms | 100 ms | 1000 ms |
+| RMS length | 0.01 ms | 0.1 ms | 1 ms | 5 ms | 10 ms |
 
 Typed frequencies are exact to 0.001 Hz.
 
@@ -56,6 +61,29 @@ Everything is also in the menus, and the bands have a context menu.
 To match the sound of one recording to another, use [Tone Trace](https://github.com/dgl1984/ToneTrace/), a match EQ made for screen readers, too. Tonal Alloy has no match EQ of its own, but Ctrl+O turns a [curve of Tone Trace](docs/tone-trace.md) into bands.
 
 [What matches ZL Equalizer 2](docs/zl-parity.md) lists what was compared and what differs. The [development plan](docs/development-plan.md) explains how it works, what was measured and what comes next.
+
+## Dynamic bands
+
+Ctrl+T, or the Dynamics box after Channels, makes a band dynamic. While the sound is quiet, the band has its own gain. When it gets louder than the threshold, the gain moves to the **target gain**, and it stops there. There is no ratio: a target below the gain turns loud sound down, and a target above it turns it up.
+
+The window only shows settings that do something at the moment.
+
+| Setting | What it does |
+|---|---|
+| Target gain | The gain of the band when the sound is loud |
+| Threshold mode | Automatic learns the usual level all the time. Manual uses the threshold you set. |
+| Threshold reference | Relative compares the band with the loudness of the whole signal, so that turning the track up changes nothing |
+| Threshold, Relative threshold | Where the change begins, for Manual. At the threshold itself, a quarter of it has happened. |
+| Threshold offset, Knee scale | Move the learned threshold and widen or narrow the learned knee, for Automatic |
+| Knee | How far around the threshold the change is spread |
+| Attack, Release | How long nearly all of the way takes, up and back |
+| Smoothness | 0 % follows every peak down at once, 100 % is rounder and holds longer |
+| RMS length, RMS mix | Measure an average as well as the peaks. 0 ms is off. |
+| Detector source | What the band listens to: the track, or the sidechain input. In REAPER, the sidechain is on the plugin's input channels 3 and 4. |
+| Detector channels | Which part of that |
+| Detector filter | Like Band listens to what the band works on. Own has a type, frequency and Q of its own. |
+
+The choice Bypassed in the Dynamics box holds the band at its own gain, while its detector keeps listening.
 
 ## Build and test
 

@@ -17,7 +17,7 @@ use vst3::{Class, ComPtr, ComWrapper, Interface};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// The most samples in one block.
+/// The most samples in one block, and how many there are unless something else is asked for.
 pub const BLOCK: usize = 512;
 
 /// What a plugin asks about the program it is in.
@@ -297,6 +297,7 @@ impl Module {
                 buses,
                 channels,
                 sample_rate,
+                block: BLOCK,
                 is_active: false,
                 _keep: (application, handler),
             })
@@ -320,6 +321,8 @@ pub struct Plugin {
     buses: usize,
     channels: usize,
     sample_rate: f64,
+    /// Samples per block, at most [`BLOCK`].
+    pub block: usize,
     is_active: bool,
     _keep: (ComPtr<IHostApplication>, ComPtr<IComponentHandler>),
 }
@@ -372,17 +375,29 @@ impl Plugin {
 
     /// Runs sound through the plugin, in place. The changes come with the first sample.
     pub fn process(&mut self, sound: &mut [Vec<f64>; 2], changes: &[(u32, f64)]) {
+        self.process_with(sound, None, changes);
+    }
+
+    /// The same with sound for the sidechain, as long as the main one.
+    pub fn process_with(
+        &mut self,
+        sound: &mut [Vec<f64>; 2],
+        side: Option<&[Vec<f64>; 2]>,
+        changes: &[(u32, f64)],
+    ) {
         let len = sound[0].len();
         let mut changes = changes;
-        for from in (0..len).step_by(BLOCK) {
-            let to = (from + BLOCK).min(len);
+        for from in (0..len).step_by(self.block) {
+            let to = (from + self.block).min(len);
             let mut main: Vec<Vec<f64>> = (0..self.channels)
                 .map(|c| sound[c][from..to].to_vec())
                 .collect();
-            let mut silence = vec![0.0; to - from];
+            let mut beside: Vec<Vec<f64>> = (0..self.channels)
+                .map(|c| side.map_or_else(|| vec![0.0; to - from], |s| s[c][from..to].to_vec()))
+                .collect();
             let mut result = vec![vec![0.0; to - from]; self.channels];
             let mut to_main: Vec<*mut f64> = main.iter_mut().map(|c| c.as_mut_ptr()).collect();
-            let mut to_silence = vec![silence.as_mut_ptr(); self.channels];
+            let mut to_beside: Vec<*mut f64> = beside.iter_mut().map(|c| c.as_mut_ptr()).collect();
             let mut to_result: Vec<*mut f64> = result.iter_mut().map(|c| c.as_mut_ptr()).collect();
             let bus = |channels: &mut Vec<*mut f64>| AudioBusBuffers {
                 numChannels: channels.len() as int32,
@@ -392,7 +407,7 @@ impl Plugin {
                 },
             };
             let mut inputs = vec![bus(&mut to_main)];
-            inputs.resize_with(self.buses, || bus(&mut to_silence));
+            inputs.resize_with(self.buses, || bus(&mut to_beside));
             let mut output = bus(&mut to_result);
             let queues = changes
                 .iter()

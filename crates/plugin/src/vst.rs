@@ -67,6 +67,9 @@ struct Component {
     engine: UnsafeCell<Option<Engine>>,
     sample_rate: Cell<f64>,
     channels: Cell<i32>,
+    /// Of the sidechain; 0 if the host does not want one.
+    side_channels: Cell<i32>,
+    max_frames: Cell<i32>,
 }
 
 impl Class for Component {
@@ -97,16 +100,25 @@ impl Component {
             engine: UnsafeCell::new(None),
             sample_rate: Cell::new(48_000.0),
             channels: Cell::new(2),
+            side_channels: Cell::new(2),
+            max_frames: Cell::new(MIN_FRAMES),
         }
     }
+}
 
-    fn arrangement(&self) -> SpeakerArrangement {
-        if self.channels.get() == 1 {
-            SpeakerArr::kMono
-        } else {
-            SpeakerArr::kStereo
-        }
+/// Room for a sidechain even in hosts that announce short blocks and send longer ones.
+const MIN_FRAMES: i32 = 8192;
+
+fn arrangement(channels: i32) -> SpeakerArrangement {
+    match channels {
+        0 => SpeakerArr::kEmpty,
+        1 => SpeakerArr::kMono,
+        _ => SpeakerArr::kStereo,
     }
+}
+
+fn channels_of(arrangement: SpeakerArrangement) -> Option<i32> {
+    (0..=2).find(|n| self::arrangement(*n) == arrangement)
 }
 
 impl IPluginBaseTrait for Component {
@@ -134,8 +146,16 @@ impl IComponentTrait for Component {
         kNotImplemented
     }
 
-    unsafe fn getBusCount(&self, media: MediaType, _: BusDirection) -> int32 {
-        int32::from(media == MediaTypes_::kAudio as MediaType)
+    unsafe fn getBusCount(&self, media: MediaType, direction: BusDirection) -> int32 {
+        if media != MediaTypes_::kAudio as MediaType {
+            return 0;
+        }
+        // the second input is the sidechain
+        if direction == BusDirections_::kInput as BusDirection {
+            2
+        } else {
+            1
+        }
     }
 
     unsafe fn getBusInfo(
@@ -145,16 +165,24 @@ impl IComponentTrait for Component {
         index: int32,
         info: *mut BusInfo,
     ) -> tresult {
-        if media != MediaTypes_::kAudio as MediaType || index != 0 || info.is_null() {
+        let count = unsafe { self.getBusCount(media, direction) };
+        if !(0..count).contains(&index) || info.is_null() {
             return kInvalidArgument;
         }
         let info = unsafe { &mut *info };
         info.mediaType = media;
         info.direction = direction;
+        let is_input = direction == BusDirections_::kInput as BusDirection;
+        if index == 1 {
+            info.channelCount = self.side_channels.get();
+            info.busType = BusTypes_::kAux as BusType;
+            info.flags = 0;
+            copy_wide("Sidechain", &mut info.name);
+            return kResultOk;
+        }
         info.channelCount = self.channels.get();
         info.busType = BusTypes_::kMain as BusType;
         info.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
-        let is_input = direction == BusDirections_::kInput as BusDirection;
         copy_wide(if is_input { "Input" } else { "Output" }, &mut info.name);
         kResultOk
     }
@@ -166,11 +194,11 @@ impl IComponentTrait for Component {
     unsafe fn activateBus(
         &self,
         media: MediaType,
-        _: BusDirection,
+        direction: BusDirection,
         index: int32,
         _: TBool,
     ) -> tresult {
-        if media == MediaTypes_::kAudio as MediaType && index == 0 {
+        if (0..unsafe { self.getBusCount(media, direction) }).contains(&index) {
             kResultOk
         } else {
             kInvalidArgument
@@ -178,8 +206,10 @@ impl IComponentTrait for Component {
     }
 
     unsafe fn setActive(&self, active: TBool) -> tresult {
-        let engine =
-            (active != 0).then(|| Engine::new(self.sample_rate.get(), &self.shared.values));
+        let engine = (active != 0).then(|| {
+            let frames = self.max_frames.get() as usize;
+            Engine::new(self.sample_rate.get(), frames, &self.shared.values)
+        });
         self.shared.is_active.store(active != 0, Relaxed);
         #[cfg(windows)]
         if active != 0 {
@@ -214,28 +244,42 @@ impl IAudioProcessorTrait for Component {
         outputs: *mut SpeakerArrangement,
         output_count: int32,
     ) -> tresult {
-        if input_count != 1 || output_count != 1 {
+        if !(1..=2).contains(&input_count) || output_count != 1 {
             return kResultFalse;
         }
         let (input, output) = unsafe { (*inputs, *outputs) };
-        if input != output || !(input == SpeakerArr::kMono || input == SpeakerArr::kStereo) {
-            return kResultFalse;
+        let side = if input_count == 2 {
+            channels_of(unsafe { *inputs.add(1) })
+        } else {
+            Some(0)
+        };
+        match (channels_of(input), side) {
+            (Some(channels @ 1..), Some(side)) if input == output => {
+                self.channels.set(channels);
+                self.side_channels.set(side);
+                kResultTrue
+            }
+            _ => kResultFalse,
         }
-        self.channels
-            .set(if input == SpeakerArr::kMono { 1 } else { 2 });
-        kResultTrue
     }
 
     unsafe fn getBusArrangement(
         &self,
-        _: BusDirection,
+        direction: BusDirection,
         index: int32,
         arrangement: *mut SpeakerArrangement,
     ) -> tresult {
-        if index != 0 || arrangement.is_null() {
+        let audio = MediaTypes_::kAudio as MediaType;
+        let count = unsafe { self.getBusCount(audio, direction) };
+        if !(0..count).contains(&index) || arrangement.is_null() {
             return kInvalidArgument;
         }
-        unsafe { *arrangement = self.arrangement() };
+        let channels = if index == 1 {
+            &self.side_channels
+        } else {
+            &self.channels
+        };
+        unsafe { *arrangement = self::arrangement(channels.get()) };
         kResultOk
     }
 
@@ -259,6 +303,8 @@ impl IAudioProcessorTrait for Component {
             return kInvalidArgument;
         }
         self.sample_rate.set(rate);
+        let frames = unsafe { (*setup).maxSamplesPerBlock };
+        self.max_frames.set(frames.max(MIN_FRAMES));
         kResultOk
     }
 
@@ -277,9 +323,11 @@ impl IAudioProcessorTrait for Component {
         engine.solo(self.shared.solo.get());
         unsafe {
             if data.symbolicSampleSize == SymbolicSampleSizes_::kSample64 as int32 {
+                listen(engine, data, |bus| bus.__field0.channelBuffers64);
                 let io = outputs(data, |bus| bus.__field0.channelBuffers64);
                 self.run(engine, changes, io, data.numSamples, Engine::process);
             } else {
+                listen(engine, data, |bus| bus.__field0.channelBuffers32);
                 let io = outputs(data, |bus| bus.__field0.channelBuffers32);
                 self.run(engine, changes, io, data.numSamples, Engine::process_single);
             }
@@ -291,6 +339,31 @@ impl IAudioProcessorTrait for Component {
         // filters ring; a second covers all but the sharpest of the lowest
         self.sample_rate.get() as uint32
     }
+}
+
+/// Gives the engine the sidechain, if the host sends one.
+unsafe fn listen<S: Copy + Into<f64>>(
+    engine: &mut Engine,
+    data: &ProcessData,
+    buffers: fn(&AudioBusBuffers) -> *mut *mut S,
+) {
+    let len = data.numSamples.max(0) as usize;
+    let mut sound: [&[S]; 2] = [&[], &[]];
+    let mut count = 0;
+    if data.numInputs >= 2 && !data.inputs.is_null() {
+        unsafe {
+            let bus = &*data.inputs.add(1);
+            let from = buffers(bus);
+            let channels = bus.numChannels.clamp(0, 2) as usize;
+            if !from.is_null() && (0..channels).all(|c| !(*from.add(c)).is_null()) {
+                for (c, sound) in sound[..channels].iter_mut().enumerate() {
+                    *sound = slice::from_raw_parts(*from.add(c), len);
+                }
+                count = channels;
+            }
+        }
+    }
+    engine.side.fill(sound[..count].iter().copied(), len);
 }
 
 /// The output channels, already holding the input; empty if the host only sends parameters.
@@ -1059,7 +1132,7 @@ mod tests {
         let processor = component.to_com_ptr::<IComponent>().unwrap();
         let controller = processor.cast::<IEditController>().unwrap();
         unsafe {
-            assert_eq!(controller.getParameterCount(), 172);
+            assert_eq!(controller.getParameterCount(), COUNT as int32);
             assert_eq!(controller.getParamNormalized(1), 0.5);
         }
     }

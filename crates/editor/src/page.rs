@@ -3,8 +3,8 @@
 
 use crate::app::id_of_command;
 use crate::model::{
-    self, BYPASSED, Band, FREQUENCY_STEPS, GAIN_STEPS, Instance, ON, Q_STEPS, SCALE_STEPS, Steps,
-    Values, real_slope, set_band, uses,
+    self, ATTACK_STEPS, BYPASSED, Band, FREQUENCY_STEPS, GAIN_STEPS, Instance, OFF, ON, Q_STEPS,
+    RELEASE_STEPS, RMS_STEPS, SCALE_STEPS, Steps, Values, real_slope, set_band, uses, uses_dynamic,
 };
 use crate::speech::say;
 use exact_slider::{ExactSlider, Mapping};
@@ -16,10 +16,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use tonal_alloy_design::FilterSpec;
 use tonal_alloy_preset as preset;
-use tonal_alloy_protocol::params::{
-    BYPASS, CHANNELS, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Q, Range, SLOPE, STATE,
-    TYPE, index_of, of_band, param,
-};
+use tonal_alloy_protocol::params::*;
 use tonal_alloy_protocol::{Edit, Message, Track};
 use wx_utils::form::Form;
 use wxdragon::prelude::*;
@@ -43,11 +40,12 @@ pub enum Command {
     GoToList,
     Previous,
     Next,
+    Dynamics,
 }
 
 impl Command {
     /// Every command with its menu item and help.
-    pub const ALL: [(Self, &str, &str); 16] = [
+    pub const ALL: [(Self, &str, &str); 17] = [
         (Self::Undo, "&Undo\tCtrl+Z", "Take back the last change"),
         (
             Self::Redo,
@@ -116,6 +114,11 @@ impl Command {
             "&Next Band\tCtrl+Down",
             "Select the band after, from anywhere",
         ),
+        (
+            Self::Dynamics,
+            "D&ynamics\tCtrl+T",
+            "Let the gain of the band follow the level of the sound, or not",
+        ),
     ];
 }
 
@@ -144,8 +147,12 @@ pub struct Page {
     add: Button,
     delete: Button,
     /// Settings of the selected band, by field.
-    choices: [(usize, Choice); 3],
-    sliders: [(usize, ExactSlider); 3],
+    choices: Vec<(usize, Choice)>,
+    sliders: Vec<(usize, ExactSlider)>,
+    /// The labels of the choices that are not always shown.
+    labels: Vec<(usize, StaticText)>,
+    /// Which settings of the dynamics are shown.
+    shown: RefCell<Vec<usize>>,
     bypass: CheckBox,
     solo: CheckBox,
     /// Settings of the whole equalizer, by index.
@@ -168,8 +175,93 @@ fn choice(form: &Form<Panel>, label: &str, field: usize) -> (usize, Choice) {
     (field, control)
 }
 
+/// A choice that is hidden while it does nothing, with its label.
+fn hidden_choice(form: &Form<Panel>, parent: &Panel, field: usize) -> (StaticText, Choice) {
+    let name = sentence(param(of_band(0, field)).field.name);
+    let label = StaticText::builder(parent).with_label(&name).build();
+    let control = Choice::builder(parent).build();
+    if let Range::Choice(names) = param(of_band(0, field)).field.range {
+        names.iter().for_each(|n| control.append(n));
+    }
+    control.set_accessibility_label(&name);
+    let sides = SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;
+    form.sizer().add(&label, 0, sides, 8);
+    form.sizer().add(&control, 0, sides | SizerFlag::Expand, 4);
+    (label, control)
+}
+
+/// `Target Gain` as it looks in the window: `Target gain`. Abbreviations stay.
+fn sentence(name: &str) -> String {
+    let mut words = name.split(' ');
+    let first = words.next().unwrap_or_default().to_string();
+    words.fold(first, |text, word| {
+        let is_short = word.chars().all(|c| c.is_uppercase());
+        let word = if is_short {
+            word.into()
+        } else {
+            word.to_lowercase()
+        };
+        format!("{text} {word}")
+    })
+}
+
+/// How the dynamics look: in the order of the Tab key, the second half in a column of its own.
+const DYNAMIC_ROWS: [[usize; 11]; 2] = [
+    [
+        TARGET_GAIN,
+        THRESHOLD_MODE,
+        THRESHOLD_REFERENCE,
+        THRESHOLD,
+        RELATIVE_THRESHOLD,
+        THRESHOLD_OFFSET,
+        KNEE,
+        KNEE_SCALE,
+        ATTACK,
+        RELEASE,
+        SMOOTHNESS,
+    ],
+    [
+        RMS_LENGTH,
+        RMS_MIX,
+        DETECTOR_SOURCE,
+        DETECTOR_CHANNELS,
+        DETECTOR_FILTER,
+        DETECTOR_TYPE,
+        DETECTOR_SLOPE,
+        DETECTOR_FREQUENCY,
+        DETECTOR_Q,
+        // the rest of the array
+        0,
+        0,
+    ],
+];
+
+fn look_of(field: usize) -> Look {
+    let (resolution, precision, steps) = match field {
+        DETECTOR_FREQUENCY => (0.001, 3, FREQUENCY_STEPS),
+        DETECTOR_Q => (0.001, 3, Q_STEPS),
+        ATTACK => (0.01, 2, ATTACK_STEPS),
+        RELEASE => (0.01, 2, RELEASE_STEPS),
+        RMS_LENGTH => (0.01, 2, RMS_STEPS),
+        KNEE_SCALE | SMOOTHNESS | RMS_MIX => (0.01, 2, SCALE_STEPS),
+        _ => (0.01, 2, GAIN_STEPS),
+    };
+    let detent = matches!(field, TARGET_GAIN | THRESHOLD_OFFSET).then_some(0.0);
+    Look {
+        name: sentence(param(of_band(0, field)).field.name),
+        resolution,
+        precision,
+        steps,
+        detent: if field == KNEE_SCALE {
+            Some(100.0)
+        } else {
+            detent
+        },
+    }
+}
+
 struct Look {
-    name: &'static str,
+    name: String,
     resolution: f64,
     precision: u32,
     steps: Steps,
@@ -180,11 +272,12 @@ fn slider(form: &Form<Panel>, parent: &Panel, index: usize, look: &Look) -> Exac
     let p = param(index);
     let (min, max, mapping) = match p.field.range {
         Range::Log(min, max) => (min, max, Mapping::Logarithmic),
-        Range::Linear(min, max) => (min, max, Mapping::Linear),
+        // from 0, so no ratios. The keys have fixed steps anyway
+        Range::Linear(min, max) | Range::Shifted(min, max, _) => (min, max, Mapping::Linear),
         Range::Choice(_) => unreachable!("a choice is no slider"),
     };
     let slider = ExactSlider::builder(parent)
-        .with_name(look.name)
+        .with_name(look.name.as_str())
         .with_range(min, max)
         .with_value(p.field.default)
         .with_default_value(p.field.default)
@@ -205,7 +298,7 @@ fn slider(form: &Form<Panel>, parent: &Panel, index: usize, look: &Look) -> Exac
     // the window inside it that has the focus and bears its name. While a number is typed, the
     // focus is elsewhere, and Shift selects text.
     let host = slider
-        .find_window_by_name(look.name)
+        .find_window_by_name(&look.name)
         .and_then(|w| w.as_widget::<Host>())
         .expect("a slider contains a window of its name");
     let (moved, steps) = (slider.clone(), look.steps);
@@ -275,44 +368,66 @@ impl Page {
         let form = Form::new(panel);
         let kind = choice(&form, "&Type", TYPE);
         let frequency = Look {
-            name: "Frequency",
+            name: "Frequency".into(),
             resolution: 0.001,
             precision: 3,
             steps: FREQUENCY_STEPS,
             detent: None,
         };
         let gain = Look {
-            name: "Gain",
+            name: "Gain".into(),
             resolution: 0.01,
             precision: 2,
             steps: GAIN_STEPS,
             detent: Some(0.0),
         };
         let q = Look {
-            name: "Q",
+            name: "Q".into(),
             resolution: 0.001,
             precision: 3,
             steps: Q_STEPS,
             detent: None,
         };
-        let sliders = [(FREQUENCY, frequency), (GAIN, gain), (Q, q)]
-            .map(|(field, look)| (field, slider(&form, &panel, of_band(0, field), &look)));
+        let mut sliders: Vec<_> = [(FREQUENCY, frequency), (GAIN, gain), (Q, q)]
+            .map(|(field, look)| (field, slider(&form, &panel, of_band(0, field), &look)))
+            .into();
         let slope = choice(&form, "&Slope", SLOPE);
         let channels = choice(&form, "C&hannels", CHANNELS);
+        let dynamics = choice(&form, "Dyna&mics", DYNAMICS);
+        let mut choices = vec![kind, slope, channels, dynamics];
+        let mut labels = Vec::new();
+        let columns = DYNAMIC_ROWS.map(|fields| {
+            let form = Form::new(panel);
+            for field in fields.into_iter().filter(|f| *f != 0) {
+                let index = of_band(0, field);
+                if matches!(param(index).field.range, Range::Choice(_)) {
+                    let (label, control) = hidden_choice(&form, &panel, field);
+                    label.show(false);
+                    control.show(false);
+                    labels.push((field, label));
+                    choices.push((field, control));
+                } else {
+                    let control = slider(&form, &panel, index, &look_of(field));
+                    control.show(false);
+                    sliders.push((field, control));
+                }
+            }
+            form.sizer()
+        });
         let bypass = form.check_box("B&ypass band");
         let solo = form.check_box("S&olo band");
         let right = form;
 
         let form = Form::new(panel);
         let output_gain = Look {
-            name: "Output gain",
+            name: "Output gain".into(),
             resolution: 0.01,
             precision: 2,
             steps: GAIN_STEPS,
             detent: Some(0.0),
         };
         let scale = Look {
-            name: "Gain scale",
+            name: "Gain scale".into(),
             resolution: 0.01,
             precision: 2,
             steps: SCALE_STEPS,
@@ -330,6 +445,9 @@ impl Page {
         let row = BoxSizer::builder(Orientation::Horizontal).build();
         row.add_sizer(&column, 1, SizerFlag::Expand, 0);
         row.add_sizer(&right.sizer(), 1, SizerFlag::Expand, 0);
+        for column in &columns {
+            row.add_sizer(column, 1, SizerFlag::Expand, 0);
+        }
         panel.set_sizer(row, true);
 
         let page = Rc::new(Self {
@@ -341,8 +459,10 @@ impl Page {
             set: Cell::default(),
             add,
             delete,
-            choices: [kind, slope, channels],
+            choices,
             sliders,
+            labels,
+            shown: RefCell::default(),
             bypass,
             solo,
             output,
@@ -598,6 +718,9 @@ impl Page {
 
     fn choose(&self, field: usize, value: f64) {
         let Some(band) = self.selected() else { return };
+        if field == DYNAMICS && value == ON {
+            return self.switch_on_dynamics(band);
+        }
         let mut to = vec![(of_band(band, field), value)];
         if field == TYPE {
             // the new type may not exist at the old slope
@@ -605,6 +728,15 @@ impl Page {
             to.push((of_band(band, SLOPE), real_slope(value, slope)));
         }
         self.change(&param(of_band(band, field)).name(), &to);
+    }
+
+    fn switch_on_dynamics(&self, band: usize) {
+        let to = model::switch_on_dynamics(&self.model.borrow().band(band));
+        let to: Vec<_> = to
+            .into_iter()
+            .map(|(field, value)| (of_band(band, field), value))
+            .collect();
+        self.change(&format!("Dynamics of band {}", band + 1), &to);
     }
 
     // ---- from the plugin
@@ -689,23 +821,59 @@ impl Page {
             if control.get_selection() != Some(value) {
                 control.set_selection(value);
             }
-            enable(control, band.is_some() && (*field != SLOPE || uses.slope));
+            let is_used = match *field {
+                SLOPE => uses.slope,
+                DYNAMICS => uses.gain,
+                _ => true,
+            };
+            enable(control, band.is_some() && is_used);
         }
         for (field, slider) in &self.sliders {
             show_slider(slider, values[*field], moves);
             let is_used = match *field {
                 FREQUENCY => uses.frequency,
                 GAIN => uses.gain,
-                _ => uses.q,
+                Q => uses.q,
+                _ => true,
             };
             enable(slider, band.is_some() && is_used);
         }
+        self.show_dynamics(band.is_some().then_some(&values));
         show_check(&self.bypass, values[STATE] == BYPASSED);
         enable(&self.bypass, band.is_some());
         let is_soloed = band.is_some() && self.model.borrow().solo == band;
         show_check(&self.solo, is_soloed);
         enable(&self.solo, band.is_some());
         enable(&self.delete, band.is_some());
+    }
+
+    /// Shows the settings of the dynamics that do something, and hides the others, so that the
+    /// Tab key does not stop at them.
+    fn show_dynamics(&self, band: Option<&Band>) {
+        let fields = (TARGET_GAIN..FIELDS).filter(|f| band.is_some_and(|b| uses_dynamic(b, *f)));
+        let wanted: Vec<_> = fields.collect();
+        if *self.shown.borrow() == wanted {
+            return;
+        }
+        let is_shown = |field: &usize| *field < TARGET_GAIN || wanted.contains(field);
+        // a hidden control cannot keep the focus
+        let is_lost = |field: &usize, has_focus: bool| has_focus && !is_shown(field);
+        let lost = self.choices.iter().any(|(f, c)| is_lost(f, c.has_focus()))
+            || self.sliders.iter().any(|(f, c)| is_lost(f, c.has_focus()));
+        for (field, control) in &self.choices {
+            control.show(is_shown(field));
+        }
+        for (field, label) in &self.labels {
+            label.show(is_shown(field));
+        }
+        for (field, control) in &self.sliders {
+            control.show(is_shown(field));
+        }
+        self.shown.replace(wanted);
+        self.panel.layout();
+        if lost {
+            self.focus();
+        }
     }
 
     fn context_menu(&self) {
@@ -775,8 +943,29 @@ impl Page {
                 }
                 let gain = -values[GAIN];
                 let what = format!("Invert gain of band {number}");
-                self.change(&what, &[(of_band(band, GAIN), gain)]);
+                let mut to = vec![(of_band(band, GAIN), gain)];
+                if values[DYNAMICS] != OFF {
+                    to.push((of_band(band, TARGET_GAIN), -values[TARGET_GAIN]));
+                }
+                self.change(&what, &to);
                 say(&format!("{} dB", model::short(gain, 2)));
+            }
+            Command::Dynamics => {
+                if !uses(values[TYPE], values[SLOPE]).gain {
+                    return say("This type has no gain that could be dynamic");
+                }
+                if values[DYNAMICS] == OFF {
+                    self.switch_on_dynamics(band);
+                    let target = self.model.borrow().band(band)[TARGET_GAIN];
+                    say(&format!(
+                        "Dynamics on, target {} dB",
+                        model::short(target, 2)
+                    ));
+                } else {
+                    let what = format!("Dynamics of band {number}");
+                    self.change(&what, &[(of_band(band, DYNAMICS), OFF)]);
+                    say("Dynamics off");
+                }
             }
             Command::Reset => {
                 let what = format!("Reset band {number}");

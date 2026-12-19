@@ -4,7 +4,10 @@
 use crate::params::{self, COUNT, Values, of_band, param};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
-use tonal_alloy_dsp::{BAND_COUNT, BandState, ChannelMode, Equalizer, MAX_CHANNELS, Smoothing};
+use tonal_alloy_dsp::{
+    BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, MAX_CHANNELS,
+    Smoothing, Threshold,
+};
 
 const CHUNK: usize = 256;
 
@@ -24,8 +27,38 @@ impl Solo {
     }
 }
 
+/// The sidechain of one block of the host. A copy, because hosts may put it anywhere in memory.
+pub struct SideInput {
+    sound: [Vec<f64>; MAX_CHANNELS],
+    channels: usize,
+    /// How much of the block has been processed.
+    at: usize,
+}
+
+impl SideInput {
+    /// Takes the channels of a block, of `len` samples each. None, or more samples than were
+    /// announced, means that there is no sidechain.
+    pub fn fill<'a, S: Copy + Into<f64> + 'a>(
+        &mut self,
+        channels: impl Iterator<Item = &'a [S]>,
+        len: usize,
+    ) {
+        (self.channels, self.at) = (0, 0);
+        for (to, from) in self.sound.iter_mut().zip(channels) {
+            let (Some(to), Some(from)) = (to.get_mut(..len), from.get(..len)) else {
+                self.channels = 0;
+                return;
+            };
+            to.iter_mut().zip(from).for_each(|(t, f)| *t = (*f).into());
+            self.channels += 1;
+        }
+    }
+}
+
 pub struct Engine {
     equalizer: Equalizer<DirectForm>,
+    /// Filled by the shell before each block.
+    pub side: SideInput,
     values: [f64; COUNT],
     /// Bands to update before the next sample. Several changes at one moment make one update.
     changed: [bool; BAND_COUNT],
@@ -33,8 +66,14 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(sample_rate: f64, values: &Values) -> Self {
+    /// `max_frames` is the longest block the host has announced.
+    pub fn new(sample_rate: f64, max_frames: usize, values: &Values) -> Self {
         let mut engine = Self {
+            side: SideInput {
+                sound: std::array::from_fn(|_| vec![0.0; max_frames]),
+                channels: 0,
+                at: 0,
+            },
             equalizer: Equalizer::new(sample_rate, Smoothing::default()),
             values: std::array::from_fn(|i| param(i).field.default),
             changed: [false; BAND_COUNT],
@@ -93,13 +132,94 @@ impl Engine {
             let state = choice(&states, value(params::STATE));
             let mode = choice(&ChannelMode::ALL, value(params::CHANNELS));
             self.equalizer.set_band(band, spec, state, mode);
+            self.equalizer
+                .set_dynamics(band, self.dynamics(band, &spec));
         }
+    }
+
+    fn dynamics(&self, band: usize, spec: &FilterSpec) -> Dynamics {
+        use params::*;
+        let value = |field| self.values[of_band(band, field)];
+        let states = [
+            DynamicsState::Off,
+            DynamicsState::Bypassed,
+            DynamicsState::On,
+        ];
+        let is_relative = value(THRESHOLD_REFERENCE) >= 0.5;
+        let threshold = if value(THRESHOLD_MODE) >= 0.5 {
+            Threshold::Automatic {
+                offset_db: value(THRESHOLD_OFFSET),
+                knee_scale: value(KNEE_SCALE) / 100.0,
+            }
+        } else if is_relative {
+            Threshold::Manual(value(RELATIVE_THRESHOLD))
+        } else {
+            Threshold::Manual(value(THRESHOLD))
+        };
+        let kinds = [
+            FilterType::BandPass,
+            FilterType::LowPass,
+            FilterType::HighPass,
+            FilterType::FlatGain,
+        ];
+        let (kind, frequency_hz, q) = if value(DETECTOR_FILTER) >= 0.5 {
+            // what a band works on is what it listens to
+            let kind = match spec.kind {
+                FilterType::Peak => FilterType::BandPass,
+                FilterType::LowShelf => FilterType::LowPass,
+                FilterType::HighShelf => FilterType::HighPass,
+                _ => FilterType::FlatGain,
+            };
+            (kind, spec.frequency_hz, spec.q)
+        } else {
+            let kind = choice(&kinds, value(DETECTOR_TYPE));
+            (kind, value(DETECTOR_FREQUENCY), value(DETECTOR_Q))
+        };
+        let is_pass = matches!(kind, FilterType::LowPass | FilterType::HighPass);
+        Dynamics {
+            state: choice(&states, value(DYNAMICS)),
+            target_db: value(TARGET_GAIN),
+            threshold,
+            is_relative,
+            knee_db: value(KNEE),
+            attack_ms: value(ATTACK),
+            release_ms: value(RELEASE),
+            smoothness: value(SMOOTHNESS) / 100.0,
+            rms_ms: value(RMS_LENGTH),
+            rms_mix: value(RMS_MIX) / 100.0,
+            is_external: value(DETECTOR_SOURCE) >= 0.5,
+            channels: choice(&ChannelMode::ALL, value(DETECTOR_CHANNELS)),
+            filter: FilterSpec {
+                kind,
+                slope: choice(&Slope::ALL, value(DETECTOR_SLOPE)),
+                frequency_hz,
+                gain_db: 0.0,
+                // a pass filter before a detector has no resonance
+                q: if is_pass {
+                    std::f64::consts::FRAC_1_SQRT_2
+                } else {
+                    q
+                },
+            },
+        }
+    }
+
+    /// Everything goes through here.
+    fn run(&mut self, channels: &mut [&mut [f64]]) {
+        let len = channels.first().map_or(0, |c| c.len());
+        let from = self.side.at;
+        self.side.at += len;
+        let side = self.side.sound.each_ref();
+        let side = side.map(|s| s.get(from..from + len).unwrap_or_default());
+        let is_there = side.iter().all(|s| s.len() == len);
+        let count = if is_there { self.side.channels } else { 0 };
+        self.equalizer.process_with_side(channels, &side[..count]);
     }
 
     /// Processes 64-bit buffers where they are.
     pub fn process(&mut self, channels: &mut [&mut [f64]]) {
         self.update();
-        self.equalizer.process(channels);
+        self.run(channels);
     }
 
     /// Processes 32-bit buffers, in 64 bits on the way.
@@ -116,7 +236,7 @@ impl Engine {
                 }
             }
             let mut slices = wide.each_mut().map(|w| &mut w[..n]);
-            self.equalizer.process(&mut slices[..count]);
+            self.run(&mut slices[..count]);
             for (wide, channel) in wide.iter().zip(&mut *channels) {
                 for (w, x) in wide.iter().zip(&mut channel[start..start + n]) {
                     *x = *w as f32;
@@ -163,7 +283,7 @@ mod tests {
         values.set(of_band(2, params::STATE), 2.0);
         values.set(of_band(2, params::FREQUENCY), 8000.0);
         let solo = Solo::default();
-        let mut engine = Engine::new(48_000.0, &values);
+        let mut engine = Engine::new(48_000.0, 0, &values);
         let mut level = |band| {
             solo.set(band);
             engine.solo(solo.get());
@@ -177,6 +297,47 @@ mod tests {
         assert!((level(None) - 1.0).abs() < 1e-3);
         // there is no such band
         assert!((level(Some(24)) - 1.0).abs() < 1e-3);
+    }
+
+    /// A loud sidechain pulls the gain down, however the host cuts the block; a silent one and
+    /// the loud track itself do not.
+    #[test]
+    fn the_sidechain_is_heard_where_it_is_asked_for() {
+        use params::*;
+        let values = Values::default();
+        for (field, plain) in [
+            (STATE, 2.0),
+            (TYPE, 10.0),
+            (DYNAMICS, 2.0),
+            (TARGET_GAIN, -12.0),
+            (THRESHOLD_MODE, 0.0),
+            (DETECTOR_SOURCE, 1.0),
+            (ATTACK, 1.0),
+        ] {
+            values.set(of_band(0, field), plain);
+        }
+        let level = |side: Option<f32>, pieces: usize| {
+            let mut engine = Engine::new(48_000.0, 4800, &values);
+            let mut last = 0.0;
+            for _ in 0..10 {
+                let sidechain = side.map(|x| vec![x; 4800]);
+                let channels = sidechain.iter().map(|s| &s[..]);
+                engine.side.fill(channels, 4800);
+                let mut sound = vec![0.5; 4800];
+                for piece in sound.chunks_mut(4800 / pieces) {
+                    engine.process(&mut [piece]);
+                }
+                last = sound[4799];
+            }
+            last / 0.5
+        };
+        let low = tonal_alloy_design::db_to_gain(-12.0);
+        for pieces in [1, 7, 4800] {
+            assert!((level(Some(0.5), pieces) - low).abs() < 1e-3, "{pieces}");
+        }
+        assert!((level(Some(0.0), 3) - 1.0).abs() < 1e-9);
+        // without a sidechain it hears the track
+        assert!((level(None, 3) - low).abs() < 1e-3);
     }
 
     /// From a saved state to the sound, in both sample formats.
@@ -202,13 +363,13 @@ mod tests {
         let boost = tonal_alloy_design::db_to_gain(6.0);
 
         let (mut l, mut r) = (sine.clone(), sine.clone());
-        Engine::new(48_000.0, &values).process(&mut [&mut l, &mut r]);
+        Engine::new(48_000.0, 0, &values).process(&mut [&mut l, &mut r]);
         assert!((level(&l) - boost).abs() < 1e-3);
         assert_eq!(r, sine);
 
         let single: Vec<f32> = sine.iter().map(|x| *x as f32).collect();
         let (mut l32, mut r32) = (single.clone(), single);
-        Engine::new(48_000.0, &values).process_single(&mut [&mut l32, &mut r32]);
+        Engine::new(48_000.0, 0, &values).process_single(&mut [&mut l32, &mut r32]);
         let worst = l32
             .iter()
             .zip(&l)

@@ -32,6 +32,10 @@ pub struct Band<R> {
     presence: Ramp,
     state: BandState,
     fade_samples: f64,
+    /// The gain at position 1 of a detector, in dB.
+    target_db: f64,
+    /// Whether the last sample followed a detector.
+    was_dynamic: bool,
 }
 
 impl<R: Realization> Band<R> {
@@ -49,7 +53,20 @@ impl<R: Realization> Band<R> {
             presence: Ramp::at(0.0),
             state: BandState::Off,
             fade_samples: smoothing.fade * sample_rate,
+            target_db: 0.0,
+            was_dynamic: false,
         }
+    }
+
+    /// Sets the gain that a detector moves the band towards.
+    pub(crate) fn set_target(&mut self, db: f64) {
+        self.target_db = db;
+        if self.is_idle() {
+            self.current.jump_target(db);
+        } else {
+            self.current.set_target(db);
+        }
+        self.incoming.set_target(db);
     }
 
     /// The filter asked for last.
@@ -122,12 +139,16 @@ impl<R: Realization> Band<R> {
 
     fn restart(&mut self, spec: FilterSpec) {
         self.current.jump(spec);
+        self.current.jump_target(self.target_db);
+        self.current.invalidate();
         self.takeover = Ramp::at(0.0);
         self.waiting = None;
     }
 
     fn begin_takeover(&mut self, spec: FilterSpec) {
         self.incoming.jump(spec);
+        self.incoming.jump_target(self.target_db);
+        self.incoming.invalidate();
         self.takeover = Ramp::at(0.0);
         self.takeover.go_over(1.0, self.fade_samples);
     }
@@ -138,24 +159,48 @@ impl<R: Realization> Band<R> {
     /// If there are more than [`MAX_CHANNELS`](crate::MAX_CHANNELS) channels or their lengths
     /// differ.
     pub fn process(&mut self, channels: &mut [&mut [f64]]) {
+        self.process_at(channels, None);
+    }
+
+    /// Processes with a gain at a position between the band's own and its target for every
+    /// sample, if there are positions.
+    pub(crate) fn process_at(&mut self, channels: &mut [&mut [f64]], positions: Option<&[f64]>) {
         match channels {
             [] => {}
-            [a] => self.run([a]),
-            [a, b] => self.run([a, b]),
+            [a] => self.run([a], positions),
+            [a, b] => self.run([a, b], positions),
             _ => panic!("at most {} channels", crate::MAX_CHANNELS),
         }
     }
 
-    fn run<const C: usize>(&mut self, io: [&mut [f64]; C]) {
+    fn run<const C: usize>(&mut self, io: [&mut [f64]; C], positions: Option<&[f64]>) {
         let len = io[0].len();
         assert!(io.iter().all(|c| c.len() == len), "channel lengths differ");
+        if positions.is_some() != self.was_dynamic {
+            self.was_dynamic = positions.is_some();
+            for filter in [&mut self.current, &mut self.incoming] {
+                if self.was_dynamic {
+                    filter.invalidate();
+                } else {
+                    filter.redesign();
+                }
+            }
+        }
+        let run =
+            |filter: &mut ParametricFilter<R>, io: [&mut [f64]; C], from: usize| match positions {
+                Some(all) => {
+                    let n = io[0].len();
+                    filter.run_between(io, &all[from..from + n]);
+                }
+                None => filter.run(io),
+            };
         let mut start = 0;
         while start < len && !self.is_idle() {
             let fading = self.presence.remaining() > 0;
             let steady = !fading && !self.is_crossfading();
             if steady && self.state == BandState::On {
                 // nothing to mix
-                return self.current.run(io.map(|c| &mut c[start..]));
+                return run(&mut self.current, io.map(|c| &mut c[start..]), start);
             }
             // a piece never runs past the end of a fade, so what follows it starts on time
             let mut n = CHUNK.min(len - start);
@@ -170,9 +215,17 @@ impl<R: Realization> Band<R> {
                 wet[c][..n].copy_from_slice(&io[c][start..end]);
             }
             let mut next = wet;
-            self.current.run(wet.each_mut().map(|c| &mut c[..n]));
+            run(
+                &mut self.current,
+                wet.each_mut().map(|c| &mut c[..n]),
+                start,
+            );
             if self.is_crossfading() {
-                self.incoming.run(next.each_mut().map(|c| &mut c[..n]));
+                run(
+                    &mut self.incoming,
+                    next.each_mut().map(|c| &mut c[..n]),
+                    start,
+                );
                 for i in 0..n {
                     let k = fade_curve(self.takeover.next());
                     for c in 0..C {

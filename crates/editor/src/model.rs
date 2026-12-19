@@ -3,14 +3,10 @@
 
 use tonal_alloy_design::{FilterSpec, FilterType, Slope};
 use tonal_alloy_protocol::Track;
-use tonal_alloy_protocol::params::{
-    CHANNELS, COUNT, FREQUENCY, GAIN, Q, SLOPE, STATE, TYPE, index_of, of_band, param,
-};
+use tonal_alloy_protocol::params::*;
 
 /// How many bands there are.
 pub const BANDS: usize = 24;
-/// How many parameters a band has.
-const FIELDS: usize = 7;
 
 pub const OFF: f64 = 0.0;
 pub const BYPASSED: f64 = 1.0;
@@ -55,6 +51,56 @@ pub fn uses(kind: f64, slope: f64) -> Uses {
         // a first-order filter has no Q
         q: has_slope && real_slope(kind, slope) >= 1.0,
     }
+}
+
+/// Whether one of the settings of dynamics does anything in this band. Only those are shown.
+pub fn uses_dynamic(band: &Band, field: usize) -> bool {
+    let is = |field: usize| band[field] >= 0.5;
+    if !uses(band[TYPE], band[SLOPE]).gain {
+        return false;
+    }
+    if field == DYNAMICS {
+        return true;
+    }
+    let (is_automatic, is_relative) = (is(THRESHOLD_MODE), is(THRESHOLD_REFERENCE));
+    let is_linked = is(DETECTOR_FILTER);
+    let listens_to_all = if is_linked {
+        // only bells and shelves have a range of their own
+        !matches!(band[TYPE] as usize, 0 | 1 | 3)
+    } else {
+        band[DETECTOR_TYPE] >= 2.5
+    };
+    band[DYNAMICS] != OFF
+        && match field {
+            THRESHOLD => !is_automatic && !is_relative,
+            RELATIVE_THRESHOLD => !is_automatic && is_relative,
+            KNEE => !is_automatic,
+            THRESHOLD_OFFSET | KNEE_SCALE => is_automatic,
+            RMS_MIX => band[RMS_LENGTH] > 0.0,
+            DETECTOR_TYPE => !is_linked,
+            DETECTOR_SLOPE => !listens_to_all,
+            DETECTOR_FREQUENCY => !is_linked && !listens_to_all,
+            DETECTOR_Q => !is_linked && !is(DETECTOR_TYPE),
+            _ => true,
+        }
+}
+
+/// What switching the dynamics of a band on changes. The first time, the gain gets somewhere to
+/// go, and the detector listens to the channels of the band.
+pub fn switch_on_dynamics(band: &Band) -> Vec<(usize, f64)> {
+    let mut to = vec![(DYNAMICS, ON)];
+    let is_new = band[DYNAMICS] == OFF && (band[TARGET_GAIN] == band[GAIN] || is_untouched(band));
+    if is_new {
+        let target = if band[GAIN] < -24.0 { 6.0 } else { -6.0 };
+        to.push((TARGET_GAIN, band[GAIN] + target));
+        to.push((DETECTOR_CHANNELS, band[CHANNELS]));
+    }
+    to
+}
+
+/// Whether all dynamics of a band are as they start.
+fn is_untouched(band: &Band) -> bool {
+    (DYNAMICS..FIELDS).all(|f| band[f] == param(of_band(0, f)).field.default)
 }
 
 /// One instance of the plugin, as the editor sees it.
@@ -150,6 +196,12 @@ impl Instance {
         }
         if b[CHANNELS] != 0.0 {
             line += &format!(", {}", text(CHANNELS).to_lowercase());
+        }
+        if uses.gain && b[DYNAMICS] != OFF {
+            line += &format!(", dynamic to {} dB", short(b[TARGET_GAIN], 2));
+            if b[DYNAMICS] == BYPASSED {
+                line += " but held";
+            }
         }
         if b[STATE] == BYPASSED {
             line += ", bypassed";
@@ -272,6 +324,9 @@ pub const FREQUENCY_STEPS: Steps = steps([0.1, 1.0, 10.0, 100.0, 1000.0]);
 pub const GAIN_STEPS: Steps = steps([0.01, 0.1, 0.5, 3.0, 10.0]);
 pub const Q_STEPS: Steps = steps([0.001, 0.01, 0.1, 1.0, 5.0]);
 pub const SCALE_STEPS: Steps = steps([0.01, 0.1, 1.0, 10.0, 50.0]);
+pub const ATTACK_STEPS: Steps = steps([0.01, 0.1, 1.0, 10.0, 100.0]);
+pub const RELEASE_STEPS: Steps = steps([0.1, 1.0, 10.0, 100.0, 1000.0]);
+pub const RMS_STEPS: Steps = steps([0.01, 0.1, 1.0, 5.0, 10.0]);
 
 const fn steps([finest, fine, arrow, page, far]: [f64; 5]) -> Steps {
     Steps {
@@ -412,6 +467,59 @@ mod tests {
     }
 
     #[test]
+    fn dynamics_start_with_somewhere_to_go() {
+        let mut i = with(2, &[(GAIN, 3.0), (CHANNELS, MID)]);
+        let on = |i: &mut Instance| {
+            let to = switch_on_dynamics(&i.band(2));
+            let to: Vec<_> = to.into_iter().map(|(f, v)| (of_band(2, f), v)).collect();
+            i.change("", &to);
+        };
+        on(&mut i);
+        assert_eq!(
+            i.describe(2),
+            "3: Bell, 1 kHz, 3 dB, Q 0.71, mid, dynamic to -3 dB"
+        );
+        assert_eq!(i.band(2)[DETECTOR_CHANNELS], MID);
+        // what the user has chosen stays
+        i.change("", &[(of_band(2, TARGET_GAIN), 9.0)]);
+        i.change("", &[(of_band(2, DYNAMICS), OFF)]);
+        on(&mut i);
+        assert_eq!(i.band(2)[TARGET_GAIN], 9.0);
+        i.change("", &[(of_band(2, DYNAMICS), BYPASSED)]);
+        assert!(i.describe(2).ends_with("dynamic to 9 dB but held"));
+        // a type without a gain has no dynamics
+        i.change("", &[(of_band(2, TYPE), 4.0)]);
+        assert!(!i.describe(2).contains("dynamic"));
+    }
+
+    #[test]
+    fn only_settings_that_do_something_are_shown() {
+        let mut band = new_band();
+        let shown = |band: &Band| -> Vec<usize> {
+            (DYNAMICS..FIELDS)
+                .filter(|f| uses_dynamic(band, *f))
+                .collect()
+        };
+        assert_eq!(shown(&band), [DYNAMICS]);
+        band[DYNAMICS] = ON;
+        let automatic = shown(&band);
+        assert!(automatic.contains(&THRESHOLD_OFFSET) && !automatic.contains(&THRESHOLD));
+        assert!(!automatic.contains(&RMS_MIX) && !automatic.contains(&DETECTOR_FREQUENCY));
+        band[THRESHOLD_MODE] = 0.0;
+        band[THRESHOLD_REFERENCE] = 1.0;
+        band[DETECTOR_FILTER] = 0.0;
+        band[RMS_LENGTH] = 5.0;
+        let manual = shown(&band);
+        assert!(manual.contains(&RELATIVE_THRESHOLD) && manual.contains(&KNEE));
+        assert!(!manual.contains(&THRESHOLD) && !manual.contains(&KNEE_SCALE));
+        assert!(manual.contains(&DETECTOR_Q) && manual.contains(&RMS_MIX));
+        band[DETECTOR_TYPE] = 3.0;
+        assert!(!shown(&band).contains(&DETECTOR_SLOPE));
+        band[TYPE] = 4.0;
+        assert!(shown(&band).is_empty());
+    }
+
+    #[test]
     fn filters_become_bands() {
         let mut i = Instance::new(1);
         for (kind, text) in [
@@ -450,7 +558,15 @@ mod tests {
 
     #[test]
     fn modifiers_choose_the_step() {
-        for s in [FREQUENCY_STEPS, GAIN_STEPS, Q_STEPS, SCALE_STEPS] {
+        for s in [
+            FREQUENCY_STEPS,
+            GAIN_STEPS,
+            Q_STEPS,
+            SCALE_STEPS,
+            ATTACK_STEPS,
+            RELEASE_STEPS,
+            RMS_STEPS,
+        ] {
             assert!(s.finest < s.fine && s.fine < s.arrow && s.arrow < s.page && s.page < s.far);
             assert_eq!(s.with_modifiers(false, true, false), Some(s.fine));
             assert_eq!(s.with_modifiers(false, true, true), Some(s.finest));

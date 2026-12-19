@@ -341,6 +341,26 @@ public static class Check {
             Expect("F6 solos a band, moves to another and ends", true, log, ref failures);
             PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
 
+            const int dynamics = 6116;
+            Func<string, bool> has = name => Find(root, ControlType.Slider, name) != null;
+            Expect("without dynamics their settings are hidden", !has("Target gain") && !has("Attack"), log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)dynamics, IntPtr.Zero);
+            Until("the plugin hears of the dynamics", () => said("Drums: Band 2 Dynamics = On") && said("Drums: Band 2 Target Gain = -9.50") ? "" : null);
+            Until("the settings appear", () => has("Target gain") && has("Attack") && has("Threshold offset") ? "" : null);
+            Expect("with automatic thresholds no manual one is shown", !has("Threshold") && !has("Detector frequency"), log, ref failures);
+            var dynamicStops = TabStops(handle);
+            Expect("Tab reaches the dynamics: " + string.Join(", ", dynamicStops), dynamicStops.Contains("Slider \"Attack\"")
+                && dynamicStops.Contains("ComboBox \"Detector channels\"") && !dynamicStops.Exists(x => x.StartsWith("Pane")), log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Previous Band: a high pass
+            Until("a high pass has no dynamics", () => !has("Target gain") ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
+            Until("they come back", () => has("Target gain") ? "" : null);
+            Expect("the row: " + Rows(root)[1], Rows(root)[1].Contains("dynamic to -9.5 dB"), log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)dynamics, IntPtr.Zero);
+            Until("the settings are hidden again", () => !has("Target gain") ? "" : null);
+            Until("the row forgets them, too", () => { PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero);
+                return !Rows(root)[1].Contains("dynamic") ? "" : null; });
+
             var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tonal-alloy-check-" + Process.GetCurrentProcess().Id);
             System.IO.Directory.CreateDirectory(folder);
             try {
@@ -367,15 +387,15 @@ public static class Check {
 
                 var zl = System.IO.Path.Combine(folder, "Other.json");
                 var settings = "";
-                foreach (var x in new[] { "filter_status0:2", "freq0:440", "gain0:3", "q0:1", "dynamic_on0:1" })
+                foreach (var x in new[] { "filter_status0:2", "freq0:440", "gain0:3", "q0:1", "dynamic_on0:1", "target_gain0:-2", "total_filter_structure:5" })
                     settings += (settings == "" ? "" : ",") + "{\"type\":\"PARAM\",\"properties\":{\"id\":\"" + x.Split(':')[0] + "\",\"value\":" + x.Split(':')[1] + "},\"children\":[]}";
                 System.IO.File.WriteAllText(zl, "{\"format\":\"ZLEqualizerPreset\",\"version\":1,\"state\":{\"type\":\"ParaState\",\"properties\":{},\"children\":[{\"type\":\"Para\",\"properties\":{},\"children\":[" + settings + "]}]}}");
                 PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero);
                 ChooseFile(editor.Id, "Import Preset or Curve", zl);
                 var told = Message(editor.Id, "Import Preset or Curve");
-                Expect("a preset of ZL Equalizer 2: " + told.Replace('\n', ' '), told.Contains("Band 1 is dynamic"), log, ref failures);
+                Expect("a preset of ZL Equalizer 2: " + told.Replace('\n', ' '), told.Contains("zero phase"), log, ref failures);
                 // the row with the focus, which the list otherwise leaves as it was read
-                Until("the focused row is new", () => string.Join("|", Rows(root)) == "1: Bell, 440 Hz, 3 dB, Q 1" ? "" : null);
+                Until("the focused row is new", () => string.Join("|", Rows(root)) == "1: Bell, 440 Hz, 3 dB, Q 1, dynamic to -2 dB" ? "" : null);
                 PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
                 Until("undone as one step", () => string.Join("|", Rows(root)) == before ? "" : null);
                 Until("the plugin follows", () => said("Drums: Band 2 State = On") ? "" : null);

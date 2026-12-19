@@ -15,6 +15,8 @@ pub enum Range {
     Linear(f64, f64),
     /// Equal ratios are equal distances.
     Log(f64, f64),
+    /// The same for the value plus the third number, so that it can reach 0.
+    Shifted(f64, f64, f64),
 }
 
 /// A parameter, or the same parameter of every band.
@@ -48,9 +50,23 @@ pub const OUTPUT_GAIN: usize = 1;
 pub const GAIN_SCALE: usize = 2;
 pub const INVERT: usize = 3;
 
+/// How many parameters a band has.
+pub const FIELDS: usize = 28;
+
+const SLOPES: Range = Range::Choice(&[
+    "6 dB/oct",
+    "12 dB/oct",
+    "24 dB/oct",
+    "36 dB/oct",
+    "48 dB/oct",
+    "72 dB/oct",
+    "96 dB/oct",
+]);
+const CHANNEL_MODES: Range = Range::Choice(&["Stereo", "Left", "Right", "Mid", "Side"]);
+
 /// The position in this list is part of the identifier. Only ever add at the end, also to the
 /// choices.
-static BAND: [Field; 7] = [
+static BAND: [Field; FIELDS] = [
     field("State", "", Range::Choice(&["Off", "Bypassed", "On"]), 0.0),
     field(
         "Type",
@@ -70,30 +86,73 @@ static BAND: [Field; 7] = [
         ]),
         0.0,
     ),
-    field(
-        "Slope",
-        "",
-        Range::Choice(&[
-            "6 dB/oct",
-            "12 dB/oct",
-            "24 dB/oct",
-            "36 dB/oct",
-            "48 dB/oct",
-            "72 dB/oct",
-            "96 dB/oct",
-        ]),
-        1.0,
-    ),
-    field(
-        "Channels",
-        "",
-        Range::Choice(&["Stereo", "Left", "Right", "Mid", "Side"]),
-        0.0,
-    ),
+    field("Slope", "", SLOPES, 1.0),
+    field("Channels", "", CHANNEL_MODES, 0.0),
     field("Frequency", "Hz", Range::Log(10.0, 160_000.0), 1000.0),
     field("Gain", "dB", Range::Linear(-30.0, 30.0), 0.0),
     field(
         "Q",
+        "",
+        Range::Log(0.025, 25.0),
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    field(
+        "Dynamics",
+        "",
+        Range::Choice(&["Off", "Bypassed", "On"]),
+        0.0,
+    ),
+    field("Target Gain", "dB", Range::Linear(-30.0, 30.0), 0.0),
+    field(
+        "Threshold Mode",
+        "",
+        Range::Choice(&["Manual", "Automatic"]),
+        1.0,
+    ),
+    field(
+        "Threshold Reference",
+        "",
+        Range::Choice(&["Absolute", "Relative"]),
+        0.0,
+    ),
+    field("Threshold", "dB", Range::Linear(-80.0, 0.0), -40.0),
+    field("Relative Threshold", "dB", Range::Linear(-80.0, 0.0), -10.0),
+    field("Threshold Offset", "dB", Range::Linear(-12.0, 12.0), 0.0),
+    field("Knee", "dB", Range::Shifted(0.0, 32.0, 1.0), 8.0),
+    field("Knee Scale", "%", Range::Linear(0.0, 200.0), 100.0),
+    field("Attack", "ms", Range::Shifted(0.0, 1000.0, 20.0), 100.0),
+    field("Release", "ms", Range::Shifted(0.0, 5000.0, 100.0), 500.0),
+    field("Smoothness", "%", Range::Linear(0.0, 100.0), 100.0),
+    field("RMS Length", "ms", Range::Shifted(0.0, 40.0, 4.0), 0.0),
+    field("RMS Mix", "%", Range::Linear(0.0, 100.0), 50.0),
+    field(
+        "Detector Source",
+        "",
+        Range::Choice(&["Internal", "External"]),
+        0.0,
+    ),
+    field("Detector Channels", "", CHANNEL_MODES, 0.0),
+    field(
+        "Detector Filter",
+        "",
+        Range::Choice(&["Own", "Like Band"]),
+        1.0,
+    ),
+    field(
+        "Detector Type",
+        "",
+        Range::Choice(&["Band Pass", "Low Pass", "High Pass", "Everything"]),
+        0.0,
+    ),
+    field("Detector Slope", "", SLOPES, 1.0),
+    field(
+        "Detector Frequency",
+        "Hz",
+        Range::Log(10.0, 160_000.0),
+        1000.0,
+    ),
+    field(
+        "Detector Q",
         "",
         Range::Log(0.025, 25.0),
         std::f64::consts::FRAC_1_SQRT_2,
@@ -106,6 +165,27 @@ pub const CHANNELS: usize = 3;
 pub const FREQUENCY: usize = 4;
 pub const GAIN: usize = 5;
 pub const Q: usize = 6;
+pub const DYNAMICS: usize = 7;
+pub const TARGET_GAIN: usize = 8;
+pub const THRESHOLD_MODE: usize = 9;
+pub const THRESHOLD_REFERENCE: usize = 10;
+pub const THRESHOLD: usize = 11;
+pub const RELATIVE_THRESHOLD: usize = 12;
+pub const THRESHOLD_OFFSET: usize = 13;
+pub const KNEE: usize = 14;
+pub const KNEE_SCALE: usize = 15;
+pub const ATTACK: usize = 16;
+pub const RELEASE: usize = 17;
+pub const SMOOTHNESS: usize = 18;
+pub const RMS_LENGTH: usize = 19;
+pub const RMS_MIX: usize = 20;
+pub const DETECTOR_SOURCE: usize = 21;
+pub const DETECTOR_CHANNELS: usize = 22;
+pub const DETECTOR_FILTER: usize = 23;
+pub const DETECTOR_TYPE: usize = 24;
+pub const DETECTOR_SLOPE: usize = 25;
+pub const DETECTOR_FREQUENCY: usize = 26;
+pub const DETECTOR_Q: usize = 27;
 
 /// How many parameters there are.
 pub const COUNT: usize = GLOBAL.len() + BAND_COUNT * BAND.len();
@@ -183,7 +263,9 @@ impl Param {
         }
         match self.field.range {
             Range::Choice(names) => plain.round().clamp(0.0, (names.len() - 1) as f64),
-            Range::Linear(min, max) | Range::Log(min, max) => plain.clamp(min, max),
+            Range::Linear(min, max) | Range::Log(min, max) | Range::Shifted(min, max, _) => {
+                plain.clamp(min, max)
+            }
         }
     }
 
@@ -194,6 +276,7 @@ impl Param {
             Range::Choice(names) => (n * names.len() as f64).floor(),
             Range::Linear(min, max) => min + n * (max - min),
             Range::Log(min, max) => min * (max / min).powf(n),
+            Range::Shifted(min, max, by) => (min + by) * ((max + by) / (min + by)).powf(n) - by,
         })
     }
 
@@ -203,6 +286,9 @@ impl Param {
             Range::Choice(names) => x / (names.len() - 1) as f64,
             Range::Linear(min, max) => (x - min) / (max - min),
             Range::Log(min, max) => (x / min).ln() / (max / min).ln(),
+            Range::Shifted(min, max, by) => {
+                ((x + by) / (min + by)).ln() / ((max + by) / (min + by)).ln()
+            }
         }
     }
 
@@ -210,14 +296,14 @@ impl Param {
     /// logarithmic one is normalized; the others stay plain.
     pub fn to_clap(self, plain: f64) -> f64 {
         match self.field.range {
-            Range::Log(..) => self.to_normalized(plain),
+            Range::Log(..) | Range::Shifted(..) => self.to_normalized(plain),
             _ => self.legal(plain),
         }
     }
 
     pub fn clap_to_plain(&self, value: f64) -> f64 {
         match self.field.range {
-            Range::Log(..) => self.to_plain(value),
+            Range::Log(..) | Range::Shifted(..) => self.to_plain(value),
             _ => self.legal(value),
         }
     }
@@ -226,7 +312,7 @@ impl Param {
         match self.field.range {
             Range::Choice(names) => (0.0, (names.len() - 1) as f64),
             Range::Linear(min, max) => (min, max),
-            Range::Log(..) => (0.0, 1.0),
+            Range::Log(..) | Range::Shifted(..) => (0.0, 1.0),
         }
     }
 
@@ -237,7 +323,7 @@ impl Param {
             (Range::Choice(names), _) => return names[x as usize].into(),
             (_, "Hz") if x >= 1000.0 => 0,
             (_, "Hz") if x >= 100.0 => 1,
-            (_, "dB" | "Hz") => 2,
+            (_, "dB" | "Hz" | "ms") => 2,
             (_, "%") => 1,
             _ => 3,
         };
@@ -359,11 +445,32 @@ mod tests {
             (68, "Band 1 Frequency", "10.00", "160000"),
             (69, "Band 1 Gain", "-30.00", "30.00"),
             (70, "Band 1 Q", "0.025", "25.000"),
+            (71, "Band 1 Dynamics", "Off", "On"),
+            (72, "Band 1 Target Gain", "-30.00", "30.00"),
+            (73, "Band 1 Threshold Mode", "Manual", "Automatic"),
+            (74, "Band 1 Threshold Reference", "Absolute", "Relative"),
+            (75, "Band 1 Threshold", "-80.00", "0.00"),
+            (76, "Band 1 Relative Threshold", "-80.00", "0.00"),
+            (77, "Band 1 Threshold Offset", "-12.00", "12.00"),
+            (78, "Band 1 Knee", "0.00", "32.00"),
+            (79, "Band 1 Knee Scale", "0.0", "200.0"),
+            (80, "Band 1 Attack", "0.00", "1000.00"),
+            (81, "Band 1 Release", "0.00", "5000.00"),
+            (82, "Band 1 Smoothness", "0.0", "100.0"),
+            (83, "Band 1 RMS Length", "0.00", "40.00"),
+            (84, "Band 1 RMS Mix", "0.0", "100.0"),
+            (85, "Band 1 Detector Source", "Internal", "External"),
+            (86, "Band 1 Detector Channels", "Stereo", "Side"),
+            (87, "Band 1 Detector Filter", "Own", "Like Band"),
+            (88, "Band 1 Detector Type", "Band Pass", "Everything"),
+            (89, "Band 1 Detector Slope", "6 dB/oct", "96 dB/oct"),
+            (90, "Band 1 Detector Frequency", "10.00", "160000"),
+            (91, "Band 1 Detector Q", "0.025", "25.000"),
         ]
         .map(|(id, a, b, c)| (id, a.to_string(), b.to_string(), c.to_string()));
         assert_eq!(described, expected);
-        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 6);
-        assert_eq!(param(COUNT - 1).name(), "Band 24 Q");
+        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 27);
+        assert_eq!(param(COUNT - 1).name(), "Band 24 Detector Q");
     }
 
     #[test]
@@ -371,7 +478,7 @@ mod tests {
         for i in 0..COUNT {
             assert_eq!(index_of(param(i).id()), Some(i));
         }
-        for id in [4, 63, 64 + 7, 25 * 64, u32::MAX] {
+        for id in [4, 63, 64 + 28, 25 * 64, u32::MAX] {
             assert_eq!(index_of(id), None);
         }
     }

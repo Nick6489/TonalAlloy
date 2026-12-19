@@ -6,10 +6,7 @@
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use tonal_alloy_dsp::BAND_COUNT as BANDS;
-use tonal_alloy_protocol::params::{
-    BYPASS, CHANNELS, COUNT, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Param, Q, Range,
-    SLOPE, STATE, TYPE, of_band, param,
-};
+use tonal_alloy_protocol::params::*;
 
 /// The values of all parameters.
 pub type Values = [f64; COUNT];
@@ -50,7 +47,15 @@ pub fn write(values: &Values) -> String {
     let bands = bands.map(|b| {
         let mut band = Map::new();
         band.insert("Band".into(), json!(b + 1));
-        (of_band(b, 0)..of_band(b + 1, 0)).for_each(|i| insert(&mut band, param(i), values[i]));
+        let is_static = values[of_band(b, DYNAMICS)] == OFF;
+        for field in 0..FIELDS {
+            let i = of_band(b, field);
+            let p = param(i);
+            // a static band is shorter without the dynamics that nobody has touched
+            if field < DYNAMICS || !is_static || values[i] != p.field.default {
+                insert(&mut band, p, values[i]);
+            }
+        }
         Value::Object(band)
     });
     root.insert("Bands".into(), bands.collect());
@@ -165,7 +170,7 @@ fn take(
     let p = param(index);
     let plain = match (p.field.range, value) {
         (Range::Choice(_), Value::String(text)) => p.parse(text),
-        (Range::Linear(..) | Range::Log(..), Value::Number(n)) => n.as_f64(),
+        (Range::Linear(..) | Range::Log(..) | Range::Shifted(..), Value::Number(n)) => n.as_f64(),
         _ => None,
     };
     let Some(plain) = plain else {
@@ -184,7 +189,7 @@ fn take(
 
 /// The settings with the same meaning, by the beginning of the upstream identifier, which the
 /// number of the band follows. The choices are in the same order.
-const ZL_BAND: [(&str, usize); 7] = [
+const ZL_BAND: [(&str, usize); 26] = [
     ("filter_status", STATE),
     ("filter_type", TYPE),
     ("order", SLOPE),
@@ -192,6 +197,25 @@ const ZL_BAND: [(&str, usize); 7] = [
     ("freq", FREQUENCY),
     ("gain", GAIN),
     ("q", Q),
+    ("target_gain", TARGET_GAIN),
+    ("threshold_mode", THRESHOLD_MODE),
+    ("threshold_reference", THRESHOLD_REFERENCE),
+    ("absolute_threshold", THRESHOLD),
+    ("relative_threshold", RELATIVE_THRESHOLD),
+    ("auto_threshold_offset", THRESHOLD_OFFSET),
+    ("knee_width", KNEE),
+    ("auto_knee_scale", KNEE_SCALE),
+    ("attack", ATTACK),
+    ("release", RELEASE),
+    ("dynamic_smooth", SMOOTHNESS),
+    ("dynamic_rms_length", RMS_LENGTH),
+    ("dynamic_rms_mix", RMS_MIX),
+    ("side_lr_mode", DETECTOR_CHANNELS),
+    ("side_link", DETECTOR_FILTER),
+    ("side_filter_type", DETECTOR_TYPE),
+    ("side_order", DETECTOR_SLOPE),
+    ("side_freq", DETECTOR_FREQUENCY),
+    ("side_q", DETECTOR_Q),
 ];
 const ZL_GLOBAL: [(&str, usize); 3] = [
     ("total_output_gain", OUTPUT_GAIN),
@@ -229,8 +253,15 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
             values[index] = param(index).legal(value);
         }
     }
+    // one switch for all bands there
+    let is_external = is_on("total_external_side");
     for band in 0..BANDS {
-        for (id, field) in ZL_BAND {
+        let is_dynamic = is_on(&format!("dynamic_on{band}"));
+        // settings of dynamics that are off are left over from an earlier use
+        let fields = ZL_BAND
+            .into_iter()
+            .filter(|(_, f)| is_dynamic || *f < DYNAMICS);
+        for (id, field) in fields {
             if let Some(value) = get(&format!("{id}{band}")) {
                 let index = of_band(band, field);
                 values[index] = param(index).legal(value);
@@ -238,17 +269,16 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
         }
         if values[of_band(band, STATE)] == OFF {
             // what is left of a deleted band is of no use
-            for (_, field) in ZL_BAND {
-                let index = of_band(band, field);
-                values[index] = param(index).field.default;
+            for i in of_band(band, 0)..of_band(band + 1, 0) {
+                values[i] = param(i).field.default;
             }
             continue;
         }
         let number = band + 1;
-        if is_on(&format!("dynamic_on{band}")) && !is_on(&format!("dynamic_bypass{band}")) {
-            notes.push(format!(
-                "Band {number} is dynamic there. Here it stays at its gain without moving."
-            ));
+        if is_dynamic {
+            let is_bypassed = is_on(&format!("dynamic_bypass{band}"));
+            values[of_band(band, DYNAMICS)] = if is_bypassed { 1.0 } else { 2.0 };
+            values[of_band(band, DETECTOR_SOURCE)] = f64::from(u8::from(is_external));
         }
         let is_pass = matches!(values[of_band(band, TYPE)] as usize, 2 | 4);
         let scale = get(&format!("pass_scale_v{band}")).unwrap_or(100.0);
@@ -421,6 +451,15 @@ mod tests {
             "6 dB/oct, 12 dB/oct, 24 dB/oct, 36 dB/oct, 48 dB/oct, 72 dB/oct, 96 dB/oct"
         );
         assert_eq!(names(CHANNELS), "Stereo, Left, Right, Mid, Side");
+        assert_eq!(names(DYNAMICS), "Off, Bypassed, On");
+        assert_eq!(names(THRESHOLD_MODE), "Manual, Automatic");
+        assert_eq!(names(THRESHOLD_REFERENCE), "Absolute, Relative");
+        assert_eq!(names(DETECTOR_SOURCE), "Internal, External");
+        assert_eq!(names(DETECTOR_FILTER), "Own, Like Band");
+        assert_eq!(
+            names(DETECTOR_TYPE),
+            "Band Pass, Low Pass, High Pass, Everything"
+        );
     }
 
     #[test]
@@ -438,7 +477,7 @@ mod tests {
     fn what_is_left_out_unknown_or_impossible() {
         let text = r#"{"format": "Tonal Alloy preset", "version": 1, "Sparkle": 3, "Bands": [
             {"Band": 2, "Frequency": 80},
-            {"Band": 3, "Gain": 99, "Type": "Wobble", "Q": "wide", "Threshold": -20},
+            {"Band": 3, "Gain": 99, "Type": "Wobble", "Q": "wide", "Shine": -20},
             {"Band": 25}]}"#;
         let preset = read(&format!("\u{feff}{text}")).unwrap();
         assert_eq!(
@@ -448,14 +487,14 @@ mod tests {
                 "Band 3: Gain cannot be 99. It is 30.00 now.",
                 "Band 3: Type cannot be \"Wobble\".",
                 "Band 3: Q cannot be \"wide\".",
-                "Band 3: \"Threshold\" is not known to this version.",
+                "Band 3: \"Shine\" is not known to this version.",
                 "Band 25: there are only 24 bands.",
             ]
         );
         assert_eq!(preset.bands, 2);
         let values = apply(&preset);
         let expected = [ON, 0.0, 1.0, 0.0, 80.0, 0.0, defaults()[of_band(1, Q)]];
-        assert_eq!(values[of_band(1, 0)..of_band(2, 0)], expected);
+        assert_eq!(values[of_band(1, 0)..of_band(1, DYNAMICS)], expected);
     }
 
     #[test]
@@ -535,7 +574,7 @@ mod tests {
             expected[GAIN_SCALE] = 150.0;
             expected[INVERT] = 1.0;
             let first = [ON, 0.0, 1.0, 0.0, 123.4, -6.21, 0.707];
-            expected[of_band(0, 0)..of_band(1, 0)].copy_from_slice(&first);
+            expected[of_band(0, 0)..of_band(0, DYNAMICS)].copy_from_slice(&first);
             let last = [
                 BYPASSED,
                 3.0,
@@ -545,9 +584,65 @@ mod tests {
                 0.0,
                 defaults()[of_band(0, Q)],
             ];
-            expected[of_band(23, 0)..].copy_from_slice(&last);
+            expected[of_band(23, 0)..of_band(23, DYNAMICS)].copy_from_slice(&last);
             assert_eq!(apply(&preset), expected);
         }
+    }
+
+    #[test]
+    fn dynamics_of_zl_equalizer_2_are_translated() {
+        let settings = [
+            ("total_external_side", json!("1.0")),
+            ("filter_status0", json!("2.0")),
+            ("dynamic_on0", json!("1.0")),
+            ("target_gain0", json!("-6.5")),
+            ("threshold_mode0", json!("0.0")),
+            ("absolute_threshold0", json!("-32.1")),
+            ("attack0", json!("12.34")),
+            ("side_link0", json!("0.0")),
+            ("side_freq0", json!("250.0")),
+            ("filter_status1", json!("2.0")),
+            ("dynamic_on1", json!("1.0")),
+            ("dynamic_bypass1", json!("1.0")),
+            // left over from when it was dynamic
+            ("filter_status2", json!("2.0")),
+            ("target_gain2", json!("9.0")),
+        ];
+        let preset = read(&zl("Para", &settings)).unwrap();
+        assert!(preset.notes.is_empty());
+        let values = apply(&preset);
+        let of = |band, field| values[of_band(band, field)];
+        for (field, value) in [
+            (DYNAMICS, 2.0),
+            (TARGET_GAIN, -6.5),
+            (THRESHOLD_MODE, 0.0),
+            (THRESHOLD, -32.1),
+            (ATTACK, 12.34),
+            (DETECTOR_FILTER, 0.0),
+            (DETECTOR_FREQUENCY, 250.0),
+            (DETECTOR_SOURCE, 1.0),
+            (RELEASE, 500.0),
+        ] {
+            assert_eq!(of(0, field), value, "{}", param(of_band(0, field)).name());
+        }
+        assert_eq!(of(1, DYNAMICS), 1.0);
+        assert_eq!((of(2, DYNAMICS), of(2, TARGET_GAIN)), (0.0, 0.0));
+    }
+
+    /// Static bands stay as short as they were, and lose nothing.
+    #[test]
+    fn dynamics_are_written_where_there_are_any() {
+        let mut values = defaults();
+        values[of_band(0, STATE)] = ON;
+        assert!(!write(&values).contains("Attack"));
+        values[of_band(0, ATTACK)] = 3.0;
+        let text = write(&values);
+        assert!(text.contains("\"Attack\": 3.0") && !text.contains("Release"));
+        assert_eq!(apply(&read(&text).unwrap()), values);
+        values[of_band(0, DYNAMICS)] = ON;
+        let text = write(&values);
+        assert!(text.contains("Release") && text.contains("Detector Q"));
+        assert_eq!(apply(&read(&text).unwrap()), values);
     }
 
     /// Made by ZL Equalizer 2 itself, through `tools/null-test`.
@@ -565,7 +660,7 @@ mod tests {
             (19, [2.0, 2.0, 0.0, 2.0, 204.7, -29.09, 0.314]),
             (21, [2.0, 4.0, 4.0, 1.0, 2149.7, 29.34, 0.097]),
         ] {
-            assert_eq!(values[of_band(band, 0)..of_band(band + 1, 0)], expected);
+            assert_eq!(values[of_band(band, 0)..of_band(band, DYNAMICS)], expected);
         }
     }
 
@@ -595,11 +690,6 @@ mod tests {
             ("total_static_gain", on()),
             ("total_output_stereo", json!(3.0)),
             ("filter_status0", json!(2.0)),
-            ("dynamic_on0", on()),
-            // dynamic, but switched off: the same as static
-            ("filter_status1", json!(2.0)),
-            ("dynamic_on1", on()),
-            ("dynamic_bypass1", on()),
             ("filter_status2", json!(2.0)),
             ("filter_type2", json!(4.0)),
             ("pass_scale_on2", on()),
@@ -611,7 +701,6 @@ mod tests {
         ];
         let notes = read(&zl("Para", &settings)).unwrap().notes;
         let parts = [
-            "Band 1 is dynamic",
             "Band 3 is a pass filter at 50 %",
             "zero phase",
             "Static gain",

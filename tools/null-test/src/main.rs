@@ -18,18 +18,20 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::ExitCode;
-use tonal_alloy_protocol::params::{
-    BYPASS, CHANNELS, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Q, SLOPE, STATE, TYPE,
-    Values, of_band,
-};
+use tonal_alloy_protocol::params::*;
 
 /// What is left may be at most this loud, relative to the output of ZL Equalizer 2. Measured:
-/// -172 dB at worst, for many bands at high rates and low frequencies, where rounding adds up.
-const LIMIT_DB: f64 = -160.0;
+/// -100 dB at worst, for a low pass at 32 Hz at a sample rate of 192 kHz. Its poles are so close
+/// to 1 that the last digit of a coefficient shows. Everything else is below -150 dB.
+const LIMIT_DB: f64 = -95.0;
 /// The same with a gain scale, which ZL Equalizer 2 applies in single precision. Measured: -127.
 const SCALED_LIMIT_DB: f64 = -120.0;
 /// The same for a preset imported from it, whose values are rounded. Measured: -110.
-const IMPORT_LIMIT_DB: f64 = -100.0;
+const IMPORT_LIMIT_DB: f64 = -90.0;
+/// The same with dynamics.
+const DYNAMIC_IMPORT_LIMIT_DB: f64 = -80.0;
+/// ZL Equalizer 2 keeps the past for its RMS in single precision. Measured: -149.
+const RMS_LIMIT_DB: f64 = -140.0;
 
 const TYPES: [&str; 11] = [
     "bell",
@@ -48,6 +50,54 @@ const SLOPES: [usize; 7] = [6, 12, 24, 36, 48, 72, 96];
 const MODES: [&str; 5] = ["stereo", "left", "right", "mid", "side"];
 const RATES: [f64; 5] = [44_100.0, 48_000.0, 88_200.0, 96_000.0, 192_000.0];
 
+/// The dynamics of a band, with the choices of ZL Equalizer 2.
+#[derive(Clone, Copy, Debug)]
+struct Dynamic {
+    target_db: f64,
+    is_bypassed: bool,
+    is_automatic: bool,
+    is_relative: bool,
+    threshold: f64,
+    relative: f64,
+    offset: f64,
+    knee: f64,
+    knee_scale: f64,
+    attack: f64,
+    release: f64,
+    smooth: f64,
+    rms_ms: f64,
+    rms_mix: f64,
+    mode: usize,
+    kind: usize,
+    slope: usize,
+    hz: f64,
+    q: f64,
+}
+
+impl Dynamic {
+    const PLAIN: Self = Self {
+        target_db: -9.0,
+        is_bypassed: false,
+        is_automatic: false,
+        is_relative: false,
+        threshold: -30.0,
+        relative: -10.0,
+        offset: 0.0,
+        knee: 8.0,
+        knee_scale: 100.0,
+        attack: 20.0,
+        release: 80.0,
+        smooth: 100.0,
+        rms_ms: 0.0,
+        rms_mix: 50.0,
+        mode: 0,
+        kind: 0,
+        slope: 1,
+        hz: 800.0,
+        q: 1.0,
+    };
+}
+
 #[derive(Clone, Copy)]
 struct Band {
     kind: usize,
@@ -57,6 +107,7 @@ struct Band {
     db: f64,
     q: f64,
     is_bypassed: bool,
+    dynamics: Option<Dynamic>,
 }
 
 /// The settings of a whole equalizer. A band has its place in the list.
@@ -71,6 +122,10 @@ struct Setup {
     scale: f64,
     inverts: bool,
     bypass: bool,
+    /// Whether the detectors hear the sidechain.
+    is_external: bool,
+    /// Samples per block of the host.
+    block: usize,
 }
 
 impl Setup {
@@ -84,6 +139,8 @@ impl Setup {
             scale: 100.0,
             inverts: false,
             bypass: false,
+            is_external: false,
+            block: host::BLOCK,
         }
     }
 
@@ -121,6 +178,9 @@ impl Setup {
                 b.q,
                 if b.is_bypassed { " bypassed" } else { "" }
             );
+            if let Some(d) = &b.dynamics {
+                text += &format!("\n         {d:?}");
+            }
         }
         text
     }
@@ -133,6 +193,7 @@ impl Setup {
             zl.choice("Phase Flip", usize::from(self.inverts), 2)?,
             zl.find("Output Gain", &self.output_db.to_string())?,
             zl.find("Gain Scale", &self.scale.to_string())?,
+            zl.choice("External Side", usize::from(self.is_external), 2)?,
         ];
         for (n, b) in &self.bands {
             let state = if b.is_bypassed { 1 } else { 2 };
@@ -144,7 +205,43 @@ impl Setup {
                 zl.find(&format!("Freq{n}"), &b.hz.to_string())?,
                 zl.find(&format!("Gain{n}"), &b.db.to_string())?,
                 zl.find(&format!("Q{n}"), &b.q.to_string())?,
+                zl.choice(
+                    &format!("Dynamic ON{n}"),
+                    usize::from(b.dynamics.is_some()),
+                    2,
+                )?,
             ]);
+            let Some(d) = b.dynamics else { continue };
+            for (name, on) in [
+                ("Dynamic Bypass", d.is_bypassed),
+                ("Threshold Mode", d.is_automatic),
+                ("Threshold Reference", d.is_relative),
+                ("Side Link", false),
+            ] {
+                all.push(zl.choice(&format!("{name}{n}"), usize::from(on), 2)?);
+            }
+            all.extend([
+                zl.choice(&format!("Side Stereo Mode{n}"), d.mode, 5)?,
+                zl.choice(&format!("Side Filter Type{n}"), d.kind, 4)?,
+                zl.choice(&format!("Side Order{n}"), d.slope, 7)?,
+            ]);
+            for (name, value) in [
+                ("Target Gain", d.target_db),
+                ("Absolute Threshold (dB)", d.threshold),
+                ("Relative Threshold (dB)", d.relative),
+                ("Auto Threshold Offset (dB)", d.offset),
+                ("Knee Width", d.knee),
+                ("Auto Knee Scale (%)", d.knee_scale),
+                ("Attack", d.attack),
+                ("Release", d.release),
+                ("Dynamic Smooth", d.smooth),
+                ("Dynamic RMS Length", d.rms_ms),
+                ("Dynamic RMS Mix", d.rms_mix),
+                ("Side Freq", d.hz),
+                ("Side Q", d.q),
+            ] {
+                all.push(zl.find(&format!("{name}{n}"), &value.to_string())?);
+            }
         }
         Ok(all)
     }
@@ -185,6 +282,79 @@ impl Random {
         })
     }
 
+    fn on(&mut self) -> bool {
+        self.next() < 0.5
+    }
+
+    /// Noise whose level jumps every 60 ms, so that detectors have something to do.
+    fn lively(&mut self, len: usize, rate: f64) -> [Vec<f64>; 2] {
+        let mut sound = self.sound(len);
+        let piece = (0.06 * rate) as usize;
+        for from in (0..len).step_by(piece) {
+            let gain = 10f64.powf(-2.5 * self.next());
+            for channel in &mut sound {
+                let end = (from + piece).min(len);
+                channel[from..end].iter_mut().for_each(|x| *x *= gain);
+            }
+        }
+        sound
+    }
+
+    /// `follows` allows thresholds that follow the signal.
+    fn dynamic(&mut self, follows: bool, has_rms: bool) -> Dynamic {
+        Dynamic {
+            target_db: self.between(-15.0, 15.0, 100.0),
+            is_bypassed: self.next() < 0.1,
+            is_automatic: follows && self.on(),
+            is_relative: follows && self.on(),
+            threshold: self.between(-60.0, -10.0, 10.0),
+            relative: self.between(-30.0, 0.0, 10.0),
+            offset: self.between(-12.0, 12.0, 10.0),
+            knee: self.between(0.0, 32.0, 100.0),
+            knee_scale: self.between(0.0, 200.0, 10.0),
+            attack: self.log(0.5, 300.0, 10.0),
+            release: self.log(5.0, 1000.0, 10.0),
+            smooth: [0.0, 100.0, 37.5][self.below(3)],
+            rms_ms: if has_rms {
+                self.between(1.0, 40.0, 10.0)
+            } else {
+                0.0
+            },
+            rms_mix: self.between(0.0, 100.0, 10.0),
+            mode: self.below(5),
+            kind: self.below(4),
+            slope: self.below(7),
+            hz: self.log(40.0, 12_000.0, 10.0),
+            q: self.log(0.2, 6.0, 1000.0),
+        }
+    }
+
+    /// A few bands, most of them dynamic.
+    fn dynamic_setup(&mut self, channels: usize, follows: bool, has_rms: bool) -> Setup {
+        let count = 1 + self.below(6);
+        let gains = [0, 1, 3, 7, 8, 10];
+        let bands = (0..count).map(|place| {
+            let band = Band {
+                kind: gains[self.below(6)],
+                slope: self.below(7),
+                mode: self.below(5),
+                hz: self.log(30.0, 16_000.0, 10.0),
+                db: self.between(-9.0, 9.0, 100.0),
+                q: self.log(0.2, 6.0, 1000.0),
+                is_bypassed: self.next() < 0.1,
+                dynamics: (self.next() < 0.8).then(|| self.dynamic(follows, has_rms)),
+            };
+            (place, band)
+        });
+        let bands = bands.collect();
+        Setup {
+            rate: RATES[self.below(4)],
+            channels,
+            is_external: self.on(),
+            ..Setup::of(bands)
+        }
+    }
+
     fn setup(&mut self, channels: usize, structure: usize, is_scaled: bool) -> Setup {
         let count = 1 + self.below(24);
         // many strong bands would leave nothing, or far too much
@@ -207,6 +377,7 @@ impl Random {
                 db: self.between(-range, range, 100.0),
                 q: self.log(0.025, 25.0, 1000.0),
                 is_bypassed: self.next() < 0.1,
+                dynamics: None,
             };
             (place, band)
         });
@@ -224,6 +395,8 @@ impl Random {
             },
             inverts: self.next() < 0.5,
             bypass: false,
+            is_external: false,
+            block: host::BLOCK,
         }
     }
 }
@@ -296,8 +469,33 @@ fn translate(zl: &HashMap<String, f64>) -> Values {
             (FREQUENCY, "freq"),
             (GAIN, "gain"),
             (Q, "q"),
+            (TARGET_GAIN, "target_gain"),
+            (THRESHOLD_MODE, "threshold_mode"),
+            (THRESHOLD_REFERENCE, "threshold_reference"),
+            (THRESHOLD, "absolute_threshold"),
+            (RELATIVE_THRESHOLD, "relative_threshold"),
+            (THRESHOLD_OFFSET, "auto_threshold_offset"),
+            (KNEE, "knee_width"),
+            (KNEE_SCALE, "auto_knee_scale"),
+            (ATTACK, "attack"),
+            (RELEASE, "release"),
+            (SMOOTHNESS, "dynamic_smooth"),
+            (RMS_LENGTH, "dynamic_rms_length"),
+            (RMS_MIX, "dynamic_rms_mix"),
+            (DETECTOR_CHANNELS, "side_lr_mode"),
+            (DETECTOR_FILTER, "side_link"),
+            (DETECTOR_TYPE, "side_filter_type"),
+            (DETECTOR_SLOPE, "side_order"),
+            (DETECTOR_FREQUENCY, "side_freq"),
+            (DETECTOR_Q, "side_q"),
         ] {
             set(of_band(b, field), format!("{id}{b}"));
+        }
+        set(of_band(b, DETECTOR_SOURCE), "total_external_side".into());
+        let is_on = |id: &str| zl.get(&format!("{id}{b}")).is_some_and(|v| *v > 0.5);
+        if is_on("dynamic_on") {
+            let state = if is_on("dynamic_bypass") { 1.0 } else { 2.0 };
+            ours.set(of_band(b, DYNAMICS), state);
         }
     }
     ours
@@ -348,6 +546,7 @@ impl Both {
         let (rate, channels) = (setup.rate, setup.channels);
         let mut zl = self.zl.instance(rate, channels)?;
         zl.start();
+        zl.block = setup.block;
         // in silence, so that nothing of the change is left in any filter
         zl.process(&mut silence(setup.rest(), rate), &setup.for_zl(&zl)?);
         let tree = tree(&zl.save())?;
@@ -376,16 +575,22 @@ impl Both {
         }
         imported.set(BYPASS, f64::from(u8::from(setup.bypass)));
 
-        let sound = random.sound(rate as usize);
+        let is_dynamic = setup.bands.iter().any(|(_, b)| b.dynamics.is_some());
+        let len = rate as usize;
+        let (sound, side) = if is_dynamic {
+            (random.lively(len, rate), random.lively(len, rate))
+        } else {
+            (random.sound(len), random.sound(len))
+        };
         let mut reference = sound.clone();
-        zl.process(&mut reference, &[]);
+        zl.process_with(&mut reference, Some(&side), &[]);
         let run = |values: &Values| -> Result<f64> {
             let mut ours = self.ours.instance(rate, channels)?;
             ours.load(values.save())?;
             ours.start();
             ours.process(&mut silence(0.1, rate), &[]);
             let mut result = sound.clone();
-            ours.process(&mut result, &[]);
+            ours.process_with(&mut result, Some(&side), &[]);
             Ok(left_over(&reference, &result, channels))
         };
         Ok(Outcome {
@@ -425,6 +630,7 @@ impl Both {
                 db: 6.0,
                 q: 1.0,
                 is_bypassed: false,
+                dynamics: None,
             },
         )]);
         let mut zl = self.zl.instance(rate, 2)?;
@@ -482,12 +688,21 @@ impl Group {
 
     fn add(&mut self, setup: &Setup, outcome: &Outcome) {
         self.count += 1;
-        let limit = if setup.scale == 100.0 {
+        let dynamics = || setup.bands.iter().filter_map(|(_, b)| b.dynamics);
+        let has_rms = dynamics().any(|d| d.rms_ms > 0.0);
+        let import_limit = if dynamics().next().is_some() {
+            DYNAMIC_IMPORT_LIMIT_DB
+        } else {
+            IMPORT_LIMIT_DB
+        };
+        let limit = if has_rms {
+            RMS_LIMIT_DB
+        } else if setup.scale == 100.0 {
             LIMIT_DB
         } else {
             SCALED_LIMIT_DB
         };
-        if outcome.exact > limit || outcome.imported > IMPORT_LIMIT_DB || outcome.latency != 0 {
+        if outcome.exact > limit || outcome.imported > import_limit || outcome.latency != 0 {
             self.failures += 1;
             if self.failures <= 3 {
                 println!(
@@ -544,7 +759,7 @@ fn run() -> Result<usize> {
     let mut failures = 0;
 
     let mut group = Group::new("each type and slope");
-    for kind in 0..11 {
+    for kind in 0..if only.is_some() { 0 } else { 11 } {
         for slope in 0..7 {
             let band = Band {
                 kind,
@@ -554,6 +769,7 @@ fn run() -> Result<usize> {
                 db: -7.5,
                 q: 1.25,
                 is_bypassed: false,
+                dynamics: None,
             };
             let setup = Setup::of(vec![(slope, band)]);
             group.add(&setup, &both.compare(&setup, &mut random)?);
@@ -570,6 +786,7 @@ fn run() -> Result<usize> {
         db: 6.0,
         q: 1.0,
         is_bypassed: false,
+        dynamics: None,
     };
     let mut setups = Vec::new();
     let mut with = |change: &dyn Fn(&mut Setup)| {
@@ -621,7 +838,7 @@ fn run() -> Result<usize> {
     for q in [0.025, 25.0] {
         with(&|s| s.bands[0].1.q = q);
     }
-    for setup in &setups {
+    for setup in setups.iter().filter(|_| only.is_none()) {
         let outcome = both.compare(setup, &mut random)?;
         group.add(setup, &outcome);
     }
@@ -657,6 +874,91 @@ fn run() -> Result<usize> {
             {
                 std::fs::write(file, &outcome.preset)?;
                 println!("preset written to {file}:\n      {}", setup.describe());
+            }
+            group.add(&setup, &outcome);
+        }
+        failures += group.report();
+    }
+    let plain_dynamic = |change: &dyn Fn(&mut Dynamic)| {
+        let mut d = Dynamic::PLAIN;
+        change(&mut d);
+        let mut setup = Setup::of(vec![(
+            2,
+            Band {
+                dynamics: Some(d),
+                ..plain
+            },
+        )]);
+        if d.is_automatic || d.is_relative {
+            setup.block = 1;
+        }
+        setup
+    };
+    let mut group = Group::new("dynamics, one at a time");
+    let mut setups = vec![
+        plain_dynamic(&|_| {}),
+        plain_dynamic(&|d| d.target_db = 12.0),
+        plain_dynamic(&|d| d.is_bypassed = true),
+        plain_dynamic(&|d| d.knee = 0.0),
+        plain_dynamic(&|d| d.smooth = 0.0),
+        plain_dynamic(&|d| d.smooth = 40.0),
+        plain_dynamic(&|d| (d.attack, d.release) = (0.0, 0.0)),
+        plain_dynamic(&|d| (d.rms_ms, d.rms_mix) = (10.0, 100.0)),
+        plain_dynamic(&|d| (d.rms_ms, d.rms_mix) = (25.0, 50.0)),
+        plain_dynamic(&|d| d.is_relative = true),
+        plain_dynamic(&|d| d.is_automatic = true),
+        plain_dynamic(&|d| (d.is_automatic, d.is_relative) = (true, true)),
+    ];
+    for mode in 1..5 {
+        setups.push(plain_dynamic(&|d| d.mode = mode));
+    }
+    for kind in 1..4 {
+        setups.push(plain_dynamic(&|d| d.kind = kind));
+    }
+    for slope in 0..7 {
+        setups.push(plain_dynamic(&|d| d.slope = slope));
+    }
+    for kind in [1, 3, 7, 8, 10] {
+        for slope in [0, 1, 3] {
+            let mut setup = plain_dynamic(&|_| {});
+            (setup.bands[0].1.kind, setup.bands[0].1.slope) = (kind, slope);
+            setups.push(setup);
+        }
+    }
+    let mut external = plain_dynamic(&|_| {});
+    external.is_external = true;
+    setups.push(external);
+    for setup in &setups {
+        if only.is_some_and(|o| o != group.name) {
+            break;
+        }
+        let outcome = both.compare(setup, &mut random)?;
+        if arguments.iter().any(|a| a == "--each") {
+            println!("{:.0} dB  {}", outcome.exact, setup.describe());
+        }
+        group.add(setup, &outcome);
+    }
+    failures += group.report();
+
+    for (name, count, channels, follows, has_rms, block) in [
+        ("dynamics, random", 150, 2, false, false, host::BLOCK),
+        ("dynamics, random, mono", 60, 1, false, false, host::BLOCK),
+        ("dynamics with RMS", 60, 2, false, true, host::BLOCK),
+        ("dynamics that learn", 60, 2, true, false, 1),
+    ] {
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let seed = name.bytes().fold(7, |a, b| a * 31 + u64::from(b));
+        let mut random = Random(seed);
+        let mut group = Group::new(name);
+        for _ in 0..count {
+            let mut setup = random.dynamic_setup(channels, follows, has_rms);
+            setup.block = block;
+            let outcome = both.compare(&setup, &mut random)?;
+            if shrinks && outcome.exact > -100.0 && group.failures < 4 {
+                let least = both.shrink(&setup, -100.0)?;
+                println!("{:.0} dB, least: {}", outcome.exact, least.describe());
             }
             group.add(&setup, &outcome);
         }

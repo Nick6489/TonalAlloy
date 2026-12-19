@@ -45,10 +45,27 @@ Each band:
 | Frequency | 10 to 160000, in Hz |
 | Gain | -30 to 30, in dB |
 | Q | 0.025 to 25 |
+| Dynamics | Off, Bypassed, On |
+| Target Gain | -30 to 30, in dB |
+| Threshold Mode | Manual, Automatic |
+| Threshold Reference | Absolute, Relative |
+| Threshold, Relative Threshold | -80 to 0, in dB |
+| Threshold Offset | -12 to 12, in dB |
+| Knee | 0 to 32, in dB |
+| Knee Scale | 0 to 200, in percent |
+| Attack | 0 to 1000, in ms |
+| Release | 0 to 5000, in ms |
+| Smoothness, RMS Mix | 0 to 100, in percent |
+| RMS Length | 0 to 40, in ms |
+| Detector Source | Internal, External |
+| Detector Channels | As Channels |
+| Detector Filter | Own, Like Band |
+| Detector Type | Band Pass, Low Pass, High Pass, Everything |
+| Detector Slope, Detector Frequency, Detector Q | As Slope, Frequency and Q |
 
 ## Rules
 
-- `format`, `version` and `Bands` are required. A setting that is left out has its default.
+- `format`, `version` and `Bands` are required. A setting that is left out has its default. Tonal Alloy leaves out the dynamics of a static band as long as they have their defaults.
 - Numbers are JSON numbers without a unit, in double precision. Export and import change no digit.
 - A preset replaces all bands. Those it does not contain are off afterwards.
 - The bypass of the whole equalizer is not in a preset and stays as it is.
@@ -57,13 +74,12 @@ Each band:
 
 ## Presets of ZL Equalizer 2
 
-ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The state, type, slope, channels, frequency, gain and Q of each band mean the same in both, and so do the output gain, gain scale and polarity.
+ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The settings of each band and its dynamics mean the same in both, and so do the output gain, gain scale and polarity. The external sidechain is one switch there, and becomes the detector source of every dynamic band.
 
 These have no equivalent yet. The import reports them where they change the sound:
 
 | There | Here |
 |---|---|
-| Dynamic bands | Static, at the gain of the band |
 | Pass scale of low pass and high pass filters | Full strength |
 | Matched, mixed and zero phase | Minimum phase |
 | Static gain and auto gain compensation | No compensation |

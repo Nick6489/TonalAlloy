@@ -10,12 +10,14 @@
 //! and are never clipped.
 
 mod band;
+mod dynamics;
 mod equalizer;
 mod filter;
 mod smooth;
 mod solo;
 
 pub use band::{Band, BandState};
+pub use dynamics::{Dynamics, DynamicsState, MAX_KNEE_DB, MAX_RMS_MS, Threshold};
 pub use equalizer::{BAND_COUNT, ChannelMode, Equalizer};
 pub use filter::{MAX_CHANNELS, ParametricFilter};
 pub use smooth::{Path, Smoothing};

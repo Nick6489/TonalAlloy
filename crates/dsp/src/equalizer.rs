@@ -4,6 +4,7 @@
 //! All bands together: routing, overall gain, polarity and bypass.
 
 use crate::band::{Band, BandState, fade_curve};
+use crate::dynamics::{Detector, Dynamics, DynamicsState};
 use crate::filter::CHUNK;
 use crate::smooth::{Glide, Ramp, Smoothing};
 use crate::solo::{self, Solo};
@@ -34,6 +35,8 @@ impl ChannelMode {
 
 struct Slot<R> {
     band: Band<R>,
+    detector: Detector<R>,
+    dynamics: Dynamics,
     /// The filter asked for, before gain scaling.
     spec: FilterSpec,
     state: BandState,
@@ -44,7 +47,7 @@ struct Slot<R> {
 
 /// The equalizer. Bands run one after the other: first all stereo ones, then left, right, mid
 /// and side. The groups matter because left or right bands and mid or side bands do not give
-/// the same result in another order. Within a group the order makes no difference.
+/// the same result in another order. Within a group, and on a mono signal, they run by number.
 ///
 /// Memory is allocated when it is created and never again.
 pub struct Equalizer<R> {
@@ -73,6 +76,8 @@ impl<R: Realization> Equalizer<R> {
             slots: (0..BAND_COUNT)
                 .map(|_| Slot {
                     band: Band::new(spec, sample_rate, smoothing),
+                    detector: Detector::new(sample_rate, smoothing),
+                    dynamics: Dynamics::default(),
                     spec,
                     state: BandState::Off,
                     mode: ChannelMode::Stereo,
@@ -116,6 +121,16 @@ impl<R: Realization> Equalizer<R> {
         }
     }
 
+    /// Sets everything about the dynamics of one band. They need a type that has a gain.
+    ///
+    /// # Panics
+    /// If there is no such band.
+    pub fn set_dynamics(&mut self, index: usize, dynamics: Dynamics) {
+        let slot = &mut self.slots[index];
+        slot.dynamics = dynamics;
+        slot.settle_dynamics(self.gain_scale);
+    }
+
     /// Hears only what one band works on: that part of the input, before any band changes it
     /// and without the output gain. A band that is off cannot be heard alone; a bypassed one
     /// can. `None` ends it.
@@ -136,6 +151,7 @@ impl<R: Realization> Equalizer<R> {
             self.gain_scale = scale;
             for slot in &mut self.slots {
                 slot.band.set_spec(slot.scaled(scale));
+                slot.settle_dynamics(scale);
             }
         }
     }
@@ -168,6 +184,7 @@ impl<R: Realization> Equalizer<R> {
         for slot in &mut self.slots {
             slot.settle(self.gain_scale);
             slot.band.settle();
+            slot.detector.settle();
         }
         self.solo.settle();
         self.output_db = Glide::at(self.output_db.target(), self.smoothing.path);
@@ -180,17 +197,28 @@ impl<R: Realization> Equalizer<R> {
     /// # Panics
     /// If there are more than two channels or their lengths differ.
     pub fn process(&mut self, channels: &mut [&mut [f64]]) {
+        self.process_with_side(channels, &[]);
+    }
+
+    /// The same with an external side signal for the detectors that want one: none, one or two
+    /// channels. Without one they listen to the input.
+    ///
+    /// # Panics
+    /// If there are more than two channels or the lengths of any differ.
+    pub fn process_with_side(&mut self, channels: &mut [&mut [f64]], side: &[&[f64]]) {
+        assert!(side.len() <= crate::MAX_CHANNELS, "too many side channels");
         match channels {
             [] => {}
-            [a] => self.run([a]),
-            [a, b] => self.run([a, b]),
+            [a] => self.run([a], side),
+            [a, b] => self.run([a, b], side),
             _ => panic!("at most {} channels", crate::MAX_CHANNELS),
         }
     }
 
-    fn run<const C: usize>(&mut self, mut io: [&mut [f64]; C]) {
+    fn run<const C: usize>(&mut self, mut io: [&mut [f64]; C], side: &[&[f64]]) {
         let len = io[0].len();
-        assert!(io.iter().all(|c| c.len() == len), "channel lengths differ");
+        let is_even = io.iter().all(|c| c.len() == len) && side.iter().all(|c| c.len() == len);
+        assert!(is_even, "channel lengths differ");
         let mut start = 0;
         while start < len {
             // a piece ends where a band changes channels, so that it does so on time
@@ -207,7 +235,21 @@ impl<R: Realization> Equalizer<R> {
             for (dry, wet) in dry.iter_mut().zip(&piece) {
                 dry[..n].copy_from_slice(wet);
             }
-            self.run_bands(&mut piece);
+            let is_heard = self.slots.iter().any(|s| !s.detector.is_idle());
+            let mut external = None;
+            if is_heard && !side.is_empty() {
+                let mut sound = [[0.0; CHUNK]; 2];
+                for (sound, side) in sound.iter_mut().zip(side) {
+                    sound[..n].copy_from_slice(&side[start..start + n]);
+                }
+                external = Some(Side::new(sound, side.len(), n));
+            }
+            let inner = is_heard.then(|| {
+                let mut sound = [[0.0; CHUNK]; 2];
+                sound[..C].copy_from_slice(&dry);
+                Side::new(sound, C, n)
+            });
+            self.run_bands(&mut piece, external.as_ref(), inner.as_ref());
             let solo = self.solo.render(&dry, n);
             self.finish(&dry, solo.as_ref(), &mut piece);
             for slot in &mut self.slots {
@@ -219,21 +261,33 @@ impl<R: Realization> Equalizer<R> {
         }
     }
 
-    fn run_bands(&mut self, io: &mut [&mut [f64]]) {
+    fn run_bands(&mut self, io: &mut [&mut [f64]], external: Option<&Side>, inner: Option<&Side>) {
+        let n = io[0].len();
+        if io.len() == 1 {
+            // every band works on all of it, so there are no groups. Their order matters as soon
+            // as gains move
+            for slot in &mut self.slots {
+                if !slot.band.is_idle() {
+                    let positions = slot.listen(external, inner, n);
+                    let positions = positions.as_ref().map(|p| &p[..n]);
+                    slot.band.process_at(io, positions);
+                }
+            }
+            return;
+        }
         for mode in ChannelMode::ALL {
             let mut is_mid_side = false;
             for slot in self.slots.iter_mut().filter(|s| s.mode == mode) {
                 if slot.band.is_idle() {
                     continue;
                 }
-                let [left, right] = io else {
-                    slot.band.process(io);
-                    continue;
-                };
+                let positions = slot.listen(external, inner, n);
+                let positions = positions.as_ref().map(|p| &p[..n]);
+                let [left, right] = io else { continue };
                 match mode {
-                    ChannelMode::Stereo => slot.band.process(&mut [left, right]),
-                    ChannelMode::Left => slot.band.process(&mut [left]),
-                    ChannelMode::Right => slot.band.process(&mut [right]),
+                    ChannelMode::Stereo => slot.band.process_at(&mut [left, right], positions),
+                    ChannelMode::Left => slot.band.process_at(&mut [left], positions),
+                    ChannelMode::Right => slot.band.process_at(&mut [right], positions),
                     ChannelMode::Mid | ChannelMode::Side => {
                         if !is_mid_side {
                             is_mid_side = true;
@@ -244,7 +298,7 @@ impl<R: Realization> Equalizer<R> {
                         } else {
                             right
                         };
-                        slot.band.process(&mut [channel]);
+                        slot.band.process_at(&mut [channel], positions);
                     }
                 }
             }
@@ -292,7 +346,71 @@ impl<R: Realization> Equalizer<R> {
     }
 }
 
+/// What detectors can listen to: a signal as it is, and as middle and side.
+struct Side {
+    sound: [[f64; CHUNK]; 2],
+    mid_side: [[f64; CHUNK]; 2],
+    channels: usize,
+}
+
+impl Side {
+    fn new(sound: [[f64; CHUNK]; 2], channels: usize, n: usize) -> Self {
+        let mut mid_side = sound;
+        if channels == 2 {
+            let [left, right] = &mut mid_side;
+            to_mid_side(&mut left[..n], &mut right[..n]);
+        }
+        Self {
+            sound,
+            mid_side,
+            channels,
+        }
+    }
+
+    /// The part of it for a mode, how many channels that has, and how much its power counts.
+    /// Everything that is mono is the same for every mode, and counts like the same sound in
+    /// both channels of a stereo track.
+    fn part(&self, mode: ChannelMode) -> ([[f64; CHUNK]; 2], usize, f64) {
+        let one = |x: &[f64; CHUNK]| ([*x, [0.0; CHUNK]], 1, 1.0);
+        match mode {
+            _ if self.channels == 1 => (self.sound, 1, 2.0),
+            ChannelMode::Stereo => (self.sound, 2, 1.0),
+            ChannelMode::Left => one(&self.sound[0]),
+            ChannelMode::Right => one(&self.sound[1]),
+            ChannelMode::Mid => one(&self.mid_side[0]),
+            ChannelMode::Side => one(&self.mid_side[1]),
+        }
+    }
+}
+
 impl<R: Realization> Slot<R> {
+    /// Lets the detector hear the next samples. `None` if the band is static.
+    fn listen(
+        &mut self,
+        external: Option<&Side>,
+        inner: Option<&Side>,
+        n: usize,
+    ) -> Option<[f64; CHUNK]> {
+        if self.detector.is_idle() {
+            return None;
+        }
+        let settings = self.detector.settings();
+        let side = external.filter(|_| settings.is_external).or(inner)?;
+        let (sound, channels, weight) = side.part(settings.channels);
+        Some(self.detector.run(&sound, channels, weight, n))
+    }
+
+    fn settle_dynamics(&mut self, scale: f64) {
+        let range = GAIN_RANGE_DB;
+        let target = (self.dynamics.target_db * scale).clamp(range.0, range.1);
+        self.band.set_target(target);
+        let mut dynamics = self.dynamics;
+        if !self.spec.kind.has_gain() {
+            dynamics.state = DynamicsState::Off;
+        }
+        self.detector.set(dynamics);
+    }
+
     fn scaled(&self, scale: f64) -> FilterSpec {
         let gain_db = (self.spec.gain_db * scale).clamp(GAIN_RANGE_DB.0, GAIN_RANGE_DB.1);
         FilterSpec {
@@ -306,6 +424,7 @@ impl<R: Realization> Slot<R> {
         self.mode = self.wanted_mode;
         self.band.set_spec(self.scaled(scale));
         self.band.set_state(self.state);
+        self.settle_dynamics(scale);
     }
 }
 

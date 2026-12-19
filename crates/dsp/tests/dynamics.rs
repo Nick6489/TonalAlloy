@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Dynamic bands as a whole. What they sound like is compared with the reference by
+//! `tools/null-test`; here is what must hold whatever they sound like.
+
+use std::f64::consts::TAU;
+use tonal_alloy_design::{DirectForm, FilterSpec, FilterType};
+use tonal_alloy_dsp::{
+    BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Smoothing, Threshold,
+};
+
+const FS: f64 = 48_000.0;
+type Eq = Equalizer<DirectForm>;
+
+fn noise(seed: u64, n: usize) -> Vec<f64> {
+    let mut s = seed;
+    (0..n)
+        .map(|i| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let x = (s >> 11) as f64 / (1u64 << 52) as f64 - 1.0;
+            // loud and quiet in turn
+            x * if (i / 3000) % 2 == 0 { 0.5 } else { 0.01 }
+        })
+        .collect()
+}
+
+fn dynamics() -> Dynamics {
+    Dynamics {
+        state: DynamicsState::On,
+        target_db: -12.0,
+        threshold: Threshold::Manual(-30.0),
+        attack_ms: 5.0,
+        release_ms: 50.0,
+        ..Dynamics::default()
+    }
+}
+
+const BELL: FilterSpec = FilterSpec {
+    kind: FilterType::Peak,
+    slope: tonal_alloy_design::Slope::Db12,
+    frequency_hz: 1000.0,
+    gain_db: 6.0,
+    q: 1.0,
+};
+
+fn equalizer(spec: FilterSpec, dynamics: Dynamics) -> Eq {
+    let mut eq = Eq::new(FS, Smoothing::default());
+    eq.set_band(0, spec, BandState::On, ChannelMode::Stereo);
+    eq.set_dynamics(0, dynamics);
+    eq.settle();
+    eq
+}
+
+fn play(eq: &mut Eq, sound: &[f64], block: usize) -> Vec<f64> {
+    let mut sound = sound.to_vec();
+    sound.chunks_mut(block).for_each(|b| eq.process(&mut [b]));
+    sound
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_block_size() {
+    let sound = noise(3, 40_000);
+    let automatic = Threshold::Automatic {
+        offset_db: -3.0,
+        knee_scale: 1.5,
+    };
+    for threshold in [Threshold::Manual(-20.0), automatic] {
+        for is_relative in [false, true] {
+            let settings = Dynamics {
+                threshold,
+                is_relative,
+                rms_ms: 7.0,
+                ..dynamics()
+            };
+            let whole = play(&mut equalizer(BELL, settings), &sound, 40_000);
+            assert_ne!(whole, sound);
+            for block in [1, 63, 480, 1024] {
+                let cut = play(&mut equalizer(BELL, settings), &sound, block);
+                assert!(cut == whole, "{block} {settings:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn bypassed_dynamics_are_a_static_band_to_the_last_bit() {
+    let sound = noise(5, 20_000);
+    let with = |state| {
+        let settings = Dynamics {
+            state,
+            ..dynamics()
+        };
+        play(&mut equalizer(BELL, settings), &sound, 512)
+    };
+    assert!(with(DynamicsState::Bypassed) == with(DynamicsState::Off));
+    assert!(with(DynamicsState::On) != with(DynamicsState::Off));
+}
+
+#[test]
+fn types_without_a_gain_stay_static() {
+    let sound = noise(5, 20_000);
+    let spec = FilterSpec {
+        kind: FilterType::HighPass,
+        ..BELL
+    };
+    let off = Dynamics {
+        state: DynamicsState::Off,
+        ..dynamics()
+    };
+    let dynamic = play(&mut equalizer(spec, dynamics()), &sound, 512);
+    assert!(dynamic == play(&mut equalizer(spec, off), &sound, 512));
+}
+
+/// What is above 6 kHz when a sine of 100 Hz passes: clicks, since the sine has nothing there.
+fn click_db(change: impl Fn(&mut Eq)) -> f64 {
+    // settled on the loud sine, the gain itself hardly moves
+    let settings = Dynamics {
+        attack_ms: 200.0,
+        release_ms: 2000.0,
+        ..dynamics()
+    };
+    let spec = FilterSpec {
+        frequency_hz: 150.0,
+        ..BELL
+    };
+    let mut eq = equalizer(spec, settings);
+    let sine: Vec<f64> = (0..144_000)
+        .map(|i| 0.5 * (TAU * 100.0 * f64::from(i) / FS).sin())
+        .collect();
+    let mut out = play(&mut eq, &sine[..96_000], 480);
+    change(&mut eq);
+    out.extend(play(&mut eq, &sine[96_000..], 480));
+    let mut high = Eq::new(FS, Smoothing::default());
+    let pass = FilterSpec {
+        kind: FilterType::HighPass,
+        slope: tonal_alloy_design::Slope::Db96,
+        frequency_hz: 6000.0,
+        ..FilterSpec::default()
+    };
+    high.set_band(0, pass, BandState::On, ChannelMode::Stereo);
+    high.settle();
+    let rest = play(&mut high, &out, 4096);
+    let peak = rest[48_000..].iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    20.0 * peak.log10()
+}
+
+#[test]
+fn nothing_clicks_while_the_gain_is_dynamic() {
+    let set = |spec: FilterSpec| {
+        move |eq: &mut Eq| {
+            eq.set_band(0, spec, BandState::On, ChannelMode::Stereo);
+        }
+    };
+    let near = FilterSpec {
+        frequency_hz: 150.0,
+        ..BELL
+    };
+    let dynamic = |change: fn(&mut Dynamics)| {
+        let mut settings = Dynamics {
+            attack_ms: 200.0,
+            release_ms: 2000.0,
+            ..dynamics()
+        };
+        change(&mut settings);
+        move |eq: &mut Eq| eq.set_dynamics(0, settings)
+    };
+    let level = click_db(|_| {});
+    assert!(level < -110.0, "already without a change: {level:.0} dB");
+    for (what, level) in [
+        (
+            "frequency",
+            click_db(set(FilterSpec {
+                frequency_hz: 600.0,
+                ..near
+            })),
+        ),
+        (
+            "gain",
+            click_db(set(FilterSpec {
+                gain_db: -6.0,
+                ..near
+            })),
+        ),
+        ("Q", click_db(set(FilterSpec { q: 6.0, ..near }))),
+        (
+            "type",
+            click_db(set(FilterSpec {
+                kind: FilterType::LowShelf,
+                ..near
+            })),
+        ),
+        ("target", click_db(dynamic(|d| d.target_db = 12.0))),
+        (
+            "bypass",
+            click_db(dynamic(|d| d.state = DynamicsState::Bypassed)),
+        ),
+        ("off", click_db(dynamic(|d| d.state = DynamicsState::Off))),
+        (
+            "threshold",
+            click_db(dynamic(|d| d.threshold = Threshold::Manual(0.0))),
+        ),
+        (
+            "detector channels",
+            click_db(dynamic(|d| d.channels = ChannelMode::Side)),
+        ),
+    ] {
+        assert!(level < -80.0, "{what}: {level:.0} dB");
+    }
+}
+
+#[test]
+fn broken_input_is_survived() {
+    let mut eq = equalizer(
+        BELL,
+        Dynamics {
+            is_relative: true,
+            threshold: Threshold::Automatic {
+                offset_db: 0.0,
+                knee_scale: 1.0,
+            },
+            rms_ms: 10.0,
+            ..dynamics()
+        },
+    );
+    for bad in [f64::NAN, f64::INFINITY, 1e200, f64::MIN_POSITIVE / 4.0] {
+        play(&mut eq, &[bad; 500], 100);
+        let sound = noise(7, 96_000);
+        let out = play(&mut eq, &sound, 512);
+        assert!(out[48_000..].iter().all(|x| x.abs() < 2.0), "after {bad}");
+        // and it still does its work
+        assert!(out[48_000..] != sound[48_000..], "after {bad}");
+    }
+}
+
+#[test]
+fn a_mono_track_sounds_like_the_same_sound_in_stereo() {
+    let sound = noise(9, 20_000);
+    let mono = play(&mut equalizer(BELL, dynamics()), &sound, 512);
+    let mut eq = equalizer(BELL, dynamics());
+    let (mut left, mut right) = (sound.clone(), sound);
+    eq.process(&mut [&mut left, &mut right]);
+    let worst = mono
+        .iter()
+        .zip(&left)
+        .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(worst < 1e-12, "{worst:e}");
+}

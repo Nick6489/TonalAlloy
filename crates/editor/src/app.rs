@@ -67,7 +67,7 @@ pub fn id_of_command(place: usize) -> i32 {
 /// Creates the window.
 pub fn start() {
     let frame = Frame::builder().with_title("Tonal Alloy").build();
-    window_geometry::apply_defaults(&frame, Size::new(760, 640), Size::new(560, 480));
+    window_geometry::apply_defaults(&frame, Size::new(1120, 720), Size::new(760, 600));
     let panel = Panel::builder(&frame).build();
     let tabs = Notebook::builder(&panel).build();
     tabs.set_accessibility_label("Tracks");
