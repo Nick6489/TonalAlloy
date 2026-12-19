@@ -342,7 +342,7 @@ All bands run in direct form, the reference's default. The reference has one lis
 
 - Finding bands by frequency: a list of what each band does at a frequency, instead of a curve to look at.
 
-- Factory presets, in `crates/preset/factory`. Each was played with a test sound through the built plugin. The music under a voice goes down by 6 dB, whether the voice is on one side or in the middle.
+- Factory presets, in `crates/preset/factory`. Hosts list them without the editor: a CLAP offers them itself, and for VST3 `crates/plugin/examples/vst3_presets.rs` writes files into the folder that the VST3 standard names. REAPER 7.86 lists and loads all of them in both formats. Each was played with a test sound through the built plugin. The music under a voice goes down by 6 dB, whether the voice is on one side or in the middle.
 
 Still missing from Phase 2: the editor's button on macOS, and use in practice over some time.
 

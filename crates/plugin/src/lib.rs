@@ -7,6 +7,7 @@
 
 mod clap;
 mod engine;
+mod factory;
 #[cfg(windows)]
 mod link;
 mod vst;
@@ -15,8 +16,12 @@ mod window;
 
 use tonal_alloy_protocol::params;
 
-const NAME: &str = "Tonal Alloy";
-const VENDOR: &str = "Nick Giannak III and contributors";
+/// What it is called.
+pub const NAME: &str = "Tonal Alloy";
+/// Who made it. Hosts look for preset files in a folder of this name.
+pub const VENDOR: &str = "Nick Giannak III and contributors";
+/// The identifier of the VST3 plugin. Projects refer to it, so it never changes.
+pub const VST3_CLASS: [u32; 4] = [0x2E94_D7A1, 0x5B0C_4F6E, 0x9A31_C87D, 0xE046_1B59];
 const URL: &str = "https://github.com/Nick6489/TonalAlloy";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -4,7 +4,7 @@
 
 Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, mastering, restoration and broadcasting, with a native, fully accessible interface. It is written in Rust and based on the filter design of [ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer).
 
-**This is an early version.** The plugin works as a static and dynamic equalizer in VST3 and CLAP on Windows, with its editor. Projects saved now may not load in later versions.
+Tonal Alloy runs on Windows, as VST3 and CLAP, with an editor of its own. macOS and Linux are not supported yet.
 
 ## What works today
 
@@ -57,7 +57,7 @@ Ctrl+F asks for a frequency, such as 250 or 2.4k. Then it lists all bands with w
 
 ### Factory presets
 
-Ctrl+Shift+O lists the presets that come with the editor. They are starting points for jobs that take a while to set up. One replaces all bands and the output settings, and one Ctrl+Z takes it back.
+Ctrl+Shift+O lists the presets that come with Tonal Alloy. They are in the preset list of hosts such as REAPER, too, without opening the editor. They are starting points for jobs that take a while to set up. One replaces all bands and the output settings, and one Ctrl+Z takes it back.
 
 | Preset | What it does |
 |---|---|
@@ -236,6 +236,17 @@ The gain does not run ahead of the sound, and a dynamic band does not swell up b
 Normally every band works on what the band before it made. With the Parallel form check box after Gain scale, gentle bells and shelves all work on the input instead, and what each of them adds or takes away is summed. Two bells that overlap then add up to less than both gains in dB. This is the parallel structure of ZL Equalizer 2. It has no latency.
 
 It applies to bells up to 24 dB per octave and to low and high shelves up to 12. All other bands still work one after the other, after the parallel ones. A single band sounds different, too, because its shape is another one. Switching fades the bands out and in again, for about 20 ms.
+
+## What stays the same
+
+Version numbers follow [semantic versioning](https://semver.org). For all versions that begin with 1:
+
+- Projects, automation and presets that were saved with 1.0 or later load in every later version.
+- Settings keep their names, ranges and meaning. New versions add to them.
+- A saved project keeps its sound, unless a mistake has to be corrected. The release notes then say so.
+- The other way works, too, as far as it can: an older version ignores settings that it does not know.
+
+Projects saved with versions before 1.0 load as well, but that was never promised. The plugin and the editor belong together: always install both from the same version.
 
 ## Build and test
 

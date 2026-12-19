@@ -17,9 +17,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 tonal-alloy-design.workspace = true
 tonal-alloy-dsp = { path = "../dsp" }
+tonal-alloy-preset = { path = "../preset" }
 tonal-alloy-protocol = { path = "../protocol" }
 clack-plugin = "0.2.0"
-clack-extensions = { version = "0.2.0", features = ["audio-ports", "clack-plugin", "gui", "latency", "params", "state", "track-info"] }
+clack-extensions = { version = "0.2.0", features = ["audio-ports", "clack-plugin", "gui", "latency", "params", "preset-discovery", "state", "track-info"] }
 vst3 = "0.3.0"
 
 [target.'cfg(windows)'.dependencies]

@@ -1460,18 +1460,18 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonal-alloy-curve"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tonal-alloy-design",
 ]
 
 [[package]]
 name = "tonal-alloy-design"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "tonal-alloy-dsp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "realfft",
  "tonal-alloy-design",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "tonal-alloy-editor"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "doorbell",
  "embed-manifest",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "tonal-alloy-null-test"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libloading",
  "serde_json",
@@ -1512,12 +1512,13 @@ dependencies = [
 
 [[package]]
 name = "tonal-alloy-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clack-extensions",
  "clack-plugin",
  "tonal-alloy-design",
  "tonal-alloy-dsp",
+ "tonal-alloy-preset",
  "tonal-alloy-protocol",
  "vst3",
  "windows-sys 0.101.0",
@@ -1525,7 +1526,7 @@ dependencies = [
 
 [[package]]
 name = "tonal-alloy-preset"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tonal-alloy-dsp",
@@ -1534,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "tonal-alloy-protocol"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "interprocess",
  "tonal-alloy-dsp",

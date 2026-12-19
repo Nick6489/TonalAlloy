@@ -27,7 +27,10 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
-const CLASS_ID: TUID = uid(0x2E94_D7A1, 0x5B0C_4F6E, 0x9A31_C87D, 0xE046_1B59);
+const CLASS_ID: TUID = {
+    let [a, b, c, d] = crate::VST3_CLASS;
+    uid(a, b, c, d)
+};
 
 /// What every thread sees.
 #[derive(Default)]

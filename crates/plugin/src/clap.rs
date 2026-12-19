@@ -6,6 +6,7 @@ use crate::params::{COUNT, Other, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::latency::{HostLatency, PluginLatency, PluginLatencyImpl};
 use clack_extensions::params::*;
+use clack_extensions::preset_discovery::PluginPresetLoad;
 use clack_extensions::state::{PluginState, PluginStateImpl};
 use clack_extensions::track_info::{
     HostTrackInfo, PluginTrackInfo, PluginTrackInfoImpl, TrackInfoBuffer,
@@ -22,6 +23,9 @@ use std::io::{Read, Write as _};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use tonal_alloy_protocol::{Edit, Track};
+
+/// The identifier of the plugin. Projects refer to it, so it never changes.
+pub const ID: &str = "io.github.nick6489.tonal-alloy";
 
 pub struct Shell;
 
@@ -78,6 +82,7 @@ impl Plugin for Shell {
             .register::<PluginAudioPorts>()
             .register::<PluginLatency>()
             .register::<PluginParams>()
+            .register::<PluginPresetLoad>()
             .register::<PluginState>()
             .register::<PluginTrackInfo>();
         #[cfg(windows)]
@@ -88,7 +93,7 @@ impl Plugin for Shell {
 impl DefaultPluginFactory for Shell {
     fn get_descriptor() -> PluginDescriptor {
         use clack_plugin::plugin::features::*;
-        PluginDescriptor::new("io.github.nick6489.tonal-alloy", crate::NAME)
+        PluginDescriptor::new(ID, crate::NAME)
             .with_vendor(crate::VENDOR)
             .with_url(crate::URL)
             .with_version(crate::VERSION)
@@ -421,15 +426,31 @@ impl PluginStateImpl for MainThread<'_> {
             return Err(PluginError::Message("not a Tonal Alloy state"));
         }
         self.shared.core.other.set(Other::load(&state));
-        // the host reads the values again only when told to
-        if let Some(params) = self.host.get_extension::<HostParams>() {
-            params.rescan(&self.host, ParamRescanFlags::VALUES);
-        }
+        self.tell_values();
         Ok(())
     }
 }
 
-impl MainThread<'_> {
+impl<'a> MainThread<'a> {
+    pub fn host(&self) -> &HostMainThreadHandle<'a> {
+        &self.host
+    }
+
+    /// Sets many parameters at once, such as those of a preset.
+    pub fn take_over(&self, changes: &[(usize, f64)]) {
+        for &(index, value) in changes {
+            self.shared.core.values.set(index, value);
+        }
+        self.tell_values();
+    }
+
+    /// The host reads the values again only when told to.
+    fn tell_values(&self) {
+        if let Some(params) = self.host.get_extension::<HostParams>() {
+            params.rescan(&self.host, ParamRescanFlags::VALUES);
+        }
+    }
+
     fn read_track(&self) {
         let mut host = self.host;
         let mut buffer = TrackInfoBuffer::new();
@@ -630,4 +651,4 @@ mod gui {
     }
 }
 
-clack_export_entry!(SinglePluginEntry<Shell>);
+clack_export_entry!(crate::factory::Entries);

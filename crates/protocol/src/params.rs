@@ -651,6 +651,24 @@ mod tests {
         assert_eq!(Other::load(b"TALO"), None);
     }
 
+    /// A state of version 1.0, with every parameter away from its default. All versions that begin
+    /// with 1 promise to read it: never replace this file.
+    #[test]
+    fn a_state_of_version_1_0_is_read_completely() {
+        let state = include_bytes!("../tests/state-1.0");
+        let values = Values::default();
+        assert!(values.load(state));
+        let pairs = state[8..].as_chunks::<12>().0;
+        assert_eq!(pairs.len(), 803);
+        for pair in pairs {
+            let [a, b, c, d, value @ ..] = *pair;
+            let index = index_of(u32::from_le_bytes([a, b, c, d])).expect("a known parameter");
+            let value = f64::from_le_bytes(value);
+            assert_eq!(values.get(index), value, "{}", param(index).name());
+            assert_ne!(value, param(index).field.default, "{}", param(index).name());
+        }
+    }
+
     #[test]
     fn state_survives_versions_and_garbage() {
         let gain = of_band(3, GAIN);

@@ -39,6 +39,7 @@ The maintainer and many users work with a screen reader, such as NVDA. A feature
 
 ## Compatibility
 
+- From 1.0 on, version numbers follow semantic versioning, and [README.md](README.md) promises what stays the same in all versions that begin with 1. A change that breaks it needs version 2, so ask the maintainer first.
 - Never change, reuse or reorder a parameter identifier. New ones get new identifiers (`crates/protocol/src/params.rs`).
 - Saved states and presets are versioned. Old ones must keep loading, and unknown content must not crash anything. Update [docs/preset-format.md](docs/preset-format.md) together with the code.
 - Raise `PROTOCOL` in `crates/protocol/src/message.rs` when messages between plugin and editor change. Then install both together.
@@ -105,6 +106,8 @@ Somebody may be working in a host with Tonal Alloy open while you test.
 - REAPER 7.86 ignores the sidechain port of a CLAP if its flags about 64-bit support differ from those of the main port.
 - REAPER 7.86 turns the whole effect off with a CLAP parameter marked as bypass, and refuses to turn it on again when the plugin reports it. Ours is therefore not marked.
 - REAPER 7.86 does not restart a VST3 that reports a new latency. It only asks for the number, so the delay has to change while the plugin runs. A CLAP is restarted.
+- REAPER 7.86 lists the presets of a CLAP only if their provider has the identifier of the plugin itself. Otherwise it reads the name of the provider and stops, without a word.
+- clap-validator 0.4.1 hangs in its tests `preset-discovery-crawl` and `preset-discovery-load` as soon as one location has two presets. It waits for itself, not for us. Leave those two out.
 - ZL Equalizer 2 has to be built from the pinned commit for comparisons. Released versions before 1.5 sound different and have other threshold settings.
 - A detector that listens to one channel reads 3 dB less than one that hears the same sound in both.
 

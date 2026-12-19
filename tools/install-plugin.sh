@@ -12,10 +12,15 @@ if ! command -v cmake >/dev/null; then
   done
 fi
 cargo build --release --locked --manifest-path "$root/Cargo.toml" -p tonal-alloy-plugin -p tonal-alloy-editor
+# on its own, or it would build the plugin once more in another way
+cargo build --release --locked --manifest-path "$root/Cargo.toml" -p tonal-alloy-plugin --example vst3_presets
 built="$root/target/release"
 bundle="$folder/$name.vst3/Contents/x86_64-win"
 mkdir -p "$bundle"
 cp "$built/tonal_alloy_plugin.dll" "$bundle/$name.vst3"
 cp "$built/tonal_alloy_plugin.dll" "$folder/$name.clap"
 cp "$built/tonal-alloy-editor.exe" "$folder/$name Editor.exe"
-echo "Installed $name (VST3, CLAP and the editor) in $folder"
+# where VST3 hosts look for them. In the CLAP they are inside
+documents="$(powershell.exe -NoProfile -Command "[Environment]::GetFolderPath('MyDocuments')" | tr -d '\r')"
+"$built/examples/vst3_presets.exe" "$documents\\VST3 Presets" >/dev/null
+echo "Installed $name (VST3, CLAP, the editor and the presets) in $folder"
