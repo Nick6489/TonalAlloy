@@ -9,7 +9,6 @@ mod app;
 mod model;
 mod net;
 mod page;
-mod preset;
 mod speech;
 
 use doorbell::Ring;

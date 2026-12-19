@@ -1407,10 +1407,22 @@ dependencies = [
  "exact-slider",
  "prismer",
  "quiet-list",
- "serde_json",
+ "tonal-alloy-preset",
  "tonal-alloy-protocol",
  "wx-utils",
  "wxdragon",
+]
+
+[[package]]
+name = "tonal-alloy-null-test"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "serde_json",
+ "tonal-alloy-preset",
+ "tonal-alloy-protocol",
+ "vst3",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1424,6 +1436,15 @@ dependencies = [
  "tonal-alloy-protocol",
  "vst3",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "tonal-alloy-preset"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tonal-alloy-dsp",
+ "tonal-alloy-protocol",
 ]
 
 [[package]]

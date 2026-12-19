@@ -112,7 +112,7 @@ The trade is time. A gain change now takes 10 ms and a Q change 20 ms, instead o
 - Every parameter change restarts all running ramps of the band, so their length depends on the block size too. Ours do not, and a test proves identical output for any block size.
 - Correction kernels are computed on the audio thread.
 - Phase correction runs in single precision, although the filters around it use double.
-- A first-order bell, notch or band pass silently does nothing. We use the gentlest slope that exists.
+- The filter code alone does nothing for a first-order bell, notch or band pass. The plugin raises the slope to 12 dB per octave before that, as we do. An earlier version of this document called it a defect of the plugin, which was wrong.
 
 ### Concerns to measure in Phase 4
 
@@ -127,7 +127,7 @@ The trade is time. A gain change now takes 10 ms and a Q change 20 ms, instead o
 
 ## Accessibility of the reference
 
-**As released, it is not usable as a model.** A screen reader user who tried the installed plugin on 18 December 2026 found unlabeled or poorly labeled buttons and no usable list of bands. Versions 1.4.0 to 1.4.2 contain no accessibility code of their own.
+**Version 1.0.3 is not usable as a model.** A screen reader user who tried it on 18 December 2026 found unlabeled or poorly labeled buttons and no usable list of bands. Versions 1.4.0 to 1.4.2 contain no accessibility code of their own.
 
 The pinned commit contains a first attempt, added on 29 November 2026 and not yet released. We have read it, not tried it with a screen reader:
 
@@ -158,7 +158,7 @@ Tonal Alloy takes nothing from this interface. What it must do better, and how w
 | Static gain compensation | Replace the fitted estimate by the real combined response | 5 |
 | Loudness matching | Port (gated, K-weighted) | 5 |
 | Adaptive gain | Redesign: loudness-based, adjustable time, no clipper | 5 |
-| EQ matching | Port the greedy fit with Levenberg-Marquardt refinement | 5 |
+| EQ matching | Not built. Users are sent to [Tone Trace](https://github.com/dgl1984/ToneTrace/), whose curves Tonal Alloy will import as bands | 5 |
 | JUCE, GUI, SIMD layer | Not used | none |
 
 ### Practical improvements
@@ -251,7 +251,7 @@ Two findings worth keeping:
 | `crates/protocol` | Parameter list, state, and the connection between plugin and editor | Phase 2, working |
 | `crates/plugin` | CLAP and VST3 shell, launch button, link to the editor | Phase 2, working |
 | `crates/editor` | wxDragon application | Phase 2, working |
-| `crates/analysis` | Spectrum, loudness, curve fitting | Phase 5 |
+| `crates/analysis` | Spectrum, loudness, fitting bands to an imported curve | Phase 5 |
 | `tools/reference-harness` | Runs the upstream code | Phase 1, done |
 
 Crates are created when they have something in them. Parameter identifiers will be fixed numbers, `band · 64 + field`, written out in the source and covered by a test, so that no refactoring can move them.
@@ -259,9 +259,10 @@ Crates are created when they have something in them. Parameter identifiers will 
 ## How correctness is established
 
 1. **Against the reference.** 1,116 filters from unmodified upstream code, at the corners of the range and at random points. Worst coefficient difference: 1.6e-15 relative. The same noise through both, at rest and in motion, nulls to -272 dB or better.
-2. **Against the definition.** Gains, slopes, nulls, all-pass flatness and stability over the whole parameter range at seven sample rates, 8 to 768 kHz.
-3. **Against misuse.** Clicks, block sizes, random automation, an hour of noise, levels over full scale, infinities, values that are not numbers, denormals.
-4. **In hosts**, from Phase 2: validators, DAWs, and NVDA and VoiceOver by hand.
+2. **As whole plugins.** `tools/null-test` loads the built plugin of both and subtracts them, over hundreds of setups. See [what matches ZL Equalizer 2](zl-parity.md).
+3. **Against the definition.** Gains, slopes, nulls, all-pass flatness and stability over the whole parameter range at seven sample rates, 8 to 768 kHz.
+4. **Against misuse.** Clicks, block sizes, random automation, an hour of noise, levels over full scale, infinities, values that are not numbers, denormals.
+5. **In hosts**, from Phase 2: validators, DAWs, and NVDA and VoiceOver by hand.
 
 A tolerance is set from a measurement and says which. Where we differ from upstream on purpose, the test measures our behaviour and this document records both.
 

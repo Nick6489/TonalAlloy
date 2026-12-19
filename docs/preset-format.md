@@ -68,7 +68,8 @@ These have no equivalent yet. The import reports them where they change the soun
 | Matched, mixed and zero phase | Minimum phase |
 | Static gain and auto gain compensation | No compensation |
 | Output of only left, right, mid or side | Everything |
+| Parallel form, with bells up to 24 dB per octave or shelves up to 12 | All bands one after the other |
 
 The other settings are not taken over, and not reported: the analyzer, the window, the bypass, and the dynamics settings of bands that are not dynamic.
 
-The import was written from the source code of ZL Equalizer 2 at the commit in [ATTRIBUTION.md](../ATTRIBUTION.md), and is tested with files made after it.
+The import was written from the source code of ZL Equalizer 2 at the commit in [ATTRIBUTION.md](../ATTRIBUTION.md), and is tested with a preset that this code wrote. [What matches ZL Equalizer 2](zl-parity.md) says how close the sound is. Numbers are rounded to three decimals, because single precision stores 9.14 as 9.139999.

@@ -1,0 +1,16 @@
+[package]
+name = "tonal-alloy-preset"
+description = "The preset files of Tonal Alloy, and the import of those of ZL Equalizer 2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tonal-alloy-dsp = { path = "../dsp" }
+tonal-alloy-protocol = { path = "../protocol" }
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "preserve_order"] }
+
+[lints]
+workspace = true

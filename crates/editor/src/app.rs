@@ -4,13 +4,13 @@
 use crate::model::{Band, Instance};
 use crate::net::Event;
 use crate::page::{Command, Page};
-use crate::preset;
 use crate::speech::say;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tonal_alloy_preset as preset;
 use wx_utils::{AboutBoxBuilder, show_error, show_info, window_geometry};
 use wxdragon::prelude::*;
 use wxdragon::timer::Timer;

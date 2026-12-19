@@ -1,0 +1,706 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Runs the same sound through ZL Equalizer 2 and Tonal Alloy, as whole plugins with the same
+//! settings, and measures what is left when one is subtracted from the other.
+//!
+//! `cargo run --release -p tonal-alloy-null-test -- <ZL Equalizer 2.vst3> <Tonal Alloy.vst3>
+//! [options]`
+//!
+//! `--only <group>` runs one group of random setups, `--shrink` finds the fewest bands that still
+//! differ, and `--preset <file>` writes a preset as ZL Equalizer 2 saves it.
+
+mod host;
+
+use host::{Module, Plugin, Result};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::ExitCode;
+use tonal_alloy_protocol::params::{
+    BYPASS, CHANNELS, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Q, SLOPE, STATE, TYPE,
+    Values, of_band,
+};
+
+/// What is left may be at most this loud, relative to the output of ZL Equalizer 2. Measured:
+/// -172 dB at worst, for many bands at high rates and low frequencies, where rounding adds up.
+const LIMIT_DB: f64 = -160.0;
+/// The same with a gain scale, which ZL Equalizer 2 applies in single precision. Measured: -127.
+const SCALED_LIMIT_DB: f64 = -120.0;
+/// The same for a preset imported from it, whose values are rounded. Measured: -110.
+const IMPORT_LIMIT_DB: f64 = -100.0;
+
+const TYPES: [&str; 11] = [
+    "bell",
+    "low shelf",
+    "low pass",
+    "high shelf",
+    "high pass",
+    "notch",
+    "band pass",
+    "tilt shelf",
+    "flat tilt",
+    "all pass",
+    "flat gain",
+];
+const SLOPES: [usize; 7] = [6, 12, 24, 36, 48, 72, 96];
+const MODES: [&str; 5] = ["stereo", "left", "right", "mid", "side"];
+const RATES: [f64; 5] = [44_100.0, 48_000.0, 88_200.0, 96_000.0, 192_000.0];
+
+#[derive(Clone, Copy)]
+struct Band {
+    kind: usize,
+    slope: usize,
+    mode: usize,
+    hz: f64,
+    db: f64,
+    q: f64,
+    is_bypassed: bool,
+}
+
+/// The settings of a whole equalizer. A band has its place in the list.
+#[derive(Clone)]
+struct Setup {
+    rate: f64,
+    channels: usize,
+    /// 0 is the direct form, 1 state variable, 2 parallel.
+    structure: usize,
+    bands: Vec<(usize, Band)>,
+    output_db: f64,
+    scale: f64,
+    inverts: bool,
+    bypass: bool,
+}
+
+impl Setup {
+    fn of(bands: Vec<(usize, Band)>) -> Self {
+        Self {
+            rate: 48_000.0,
+            channels: 2,
+            structure: 0,
+            bands,
+            output_db: 0.0,
+            scale: 100.0,
+            inverts: false,
+            bypass: false,
+        }
+    }
+
+    /// Whether ZL Equalizer 2 in parallel form runs a band beside the others instead of after them.
+    fn has_parallel_band(&self) -> bool {
+        self.structure == 2
+            && self.bands.iter().any(|(_, b)| match b.kind {
+                0 => b.slope <= 2,
+                1 | 3 => b.slope <= 1,
+                _ => false,
+            })
+    }
+
+    /// How long both need to come to rest, in seconds. ZL Equalizer 2 moves its output gain by a
+    /// factor of 1 in half a second, so that +30 dB take 15 seconds.
+    fn rest(&self) -> f64 {
+        0.1 + 0.55 * (10f64.powf(self.output_db / 20.0) - 1.0).abs()
+    }
+
+    fn describe(&self) -> String {
+        let mut text = format!("{} Hz, {} ch", self.rate, self.channels);
+        if (self.output_db, self.scale, self.inverts) != (0.0, 100.0, false) {
+            let (db, scale) = (self.output_db, self.scale);
+            text += &format!(", output {db}, scale {scale}, inverted {}", self.inverts);
+        }
+        for (place, b) in &self.bands {
+            text += &format!(
+                "\n      {}: {} {} dB/oct {} {} Hz {} dB Q {}{}",
+                place + 1,
+                TYPES[b.kind],
+                SLOPES[b.slope],
+                MODES[b.mode],
+                b.hz,
+                b.db,
+                b.q,
+                if b.is_bypassed { " bypassed" } else { "" }
+            );
+        }
+        text
+    }
+
+    /// The parameters of ZL Equalizer 2, as a host would send them.
+    fn for_zl(&self, zl: &Plugin) -> Result<Vec<(u32, f64)>> {
+        let mut all = vec![
+            zl.choice("Filter Structure", self.structure, 6)?,
+            zl.choice("Bypass", usize::from(self.bypass), 2)?,
+            zl.choice("Phase Flip", usize::from(self.inverts), 2)?,
+            zl.find("Output Gain", &self.output_db.to_string())?,
+            zl.find("Gain Scale", &self.scale.to_string())?,
+        ];
+        for (n, b) in &self.bands {
+            let state = if b.is_bypassed { 1 } else { 2 };
+            all.extend([
+                zl.choice(&format!("Filter Status{n}"), state, 3)?,
+                zl.choice(&format!("Filter Type{n}"), b.kind, 11)?,
+                zl.choice(&format!("Order{n}"), b.slope, 7)?,
+                zl.choice(&format!("LRMode{n}"), b.mode, 5)?,
+                zl.find(&format!("Freq{n}"), &b.hz.to_string())?,
+                zl.find(&format!("Gain{n}"), &b.db.to_string())?,
+                zl.find(&format!("Q{n}"), &b.q.to_string())?,
+            ]);
+        }
+        Ok(all)
+    }
+}
+
+const INPUT_PEAK: f64 = 0.25;
+
+/// Numbers that look random and are the same every time.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() * n as f64) as usize
+    }
+
+    /// Between two values, rounded to a step.
+    fn between(&mut self, min: f64, max: f64, steps_per_unit: f64) -> f64 {
+        ((min + self.next() * (max - min)) * steps_per_unit).round() / steps_per_unit
+    }
+
+    fn log(&mut self, min: f64, max: f64, steps_per_unit: f64) -> f64 {
+        let x = min * (max / min).powf(self.next());
+        (x * steps_per_unit).round() / steps_per_unit
+    }
+
+    fn sound(&mut self, len: usize) -> [Vec<f64>; 2] {
+        [(); 2].map(|()| {
+            (0..len)
+                .map(|_| (self.next() * 2.0 - 1.0) * INPUT_PEAK)
+                .collect()
+        })
+    }
+
+    fn setup(&mut self, channels: usize, structure: usize, is_scaled: bool) -> Setup {
+        let count = 1 + self.below(24);
+        // many strong bands would leave nothing, or far too much
+        let range = if count > 6 { 9.0 } else { 30.0 };
+        let mut places: Vec<usize> = (0..24).collect();
+        let bands = (0..count).map(|_| {
+            let place = places.swap_remove(self.below(places.len()));
+            // passes and notches take sound away, so there are fewer of them
+            let gentle = [0, 1, 3, 7, 8, 9, 10];
+            let kind = if count > 6 && self.next() < 0.85 {
+                gentle[self.below(7)]
+            } else {
+                self.below(11)
+            };
+            let band = Band {
+                kind,
+                slope: self.below(7),
+                mode: self.below(5),
+                hz: self.log(10.0, 160_000.0, 10.0),
+                db: self.between(-range, range, 100.0),
+                q: self.log(0.025, 25.0, 1000.0),
+                is_bypassed: self.next() < 0.1,
+            };
+            (place, band)
+        });
+        let bands = bands.collect();
+        Setup {
+            rate: RATES[self.below(5)],
+            channels,
+            structure,
+            bands,
+            output_db: self.between(-12.0, 12.0, 100.0),
+            scale: if is_scaled {
+                self.between(-100.0, 200.0, 10.0)
+            } else {
+                100.0
+            },
+            inverts: self.next() < 0.5,
+            bypass: false,
+        }
+    }
+}
+
+// ---- the state of ZL Equalizer 2
+
+/// The text inside a saved state of a JUCE plugin, as the tree its presets contain.
+fn tree(state: &[u8]) -> Result<Value> {
+    let text = String::from_utf8_lossy(state);
+    let start = text.find("<ParaState").ok_or("no state of ZL")?;
+    let mut open: Vec<Value> = Vec::new();
+    for tag in text[start..].split('<').skip(1) {
+        let (tag, _) = tag.split_once('>').ok_or("a tag without end")?;
+        let is_end = tag.starts_with('/');
+        if !is_end {
+            let name = tag.split([' ', '/']).next().unwrap_or_default();
+            let mut parts = tag[name.len()..].split('"');
+            let mut properties = serde_json::Map::new();
+            while let (Some(key), Some(value)) = (parts.next(), parts.next()) {
+                properties.insert(key.trim().trim_end_matches('=').into(), value.into());
+            }
+            open.push(json!({"type": name, "properties": properties, "children": []}));
+        }
+        if is_end || tag.ends_with('/') {
+            let done = open.pop().ok_or("an end without a start")?;
+            match open.last_mut() {
+                Some(parent) => parent["children"]
+                    .as_array_mut()
+                    .ok_or("no children")?
+                    .push(done),
+                None => return Ok(done),
+            }
+        }
+    }
+    Err("the state stops early".into())
+}
+
+/// The values ZL Equalizer 2 really has. It keeps them in single precision.
+fn values(tree: &Value) -> HashMap<String, f64> {
+    let all = tree["children"].as_array().into_iter().flatten();
+    let all = all.filter(|n| n["type"] == "Para");
+    let all = all.flat_map(|n| n["children"].as_array().into_iter().flatten());
+    all.filter_map(|n| {
+        let of = |key: &str| n["properties"][key].as_str();
+        let value: f64 = of("value")?.parse().ok()?;
+        Some((of("id")?.to_owned(), f64::from(value as f32)))
+    })
+    .collect()
+}
+
+/// The same settings for Tonal Alloy, written down here once more and not taken from the import
+/// of presets, so that each checks the other.
+fn translate(zl: &HashMap<String, f64>) -> Values {
+    let ours = Values::default();
+    let set = |index: usize, id: String| {
+        if let Some(value) = zl.get(&id) {
+            ours.set(index, *value);
+        }
+    };
+    set(BYPASS, "total_bypass".into());
+    set(OUTPUT_GAIN, "total_output_gain".into());
+    set(GAIN_SCALE, "total_gain_scale".into());
+    set(INVERT, "total_phase_flip".into());
+    for b in 0..24 {
+        for (field, id) in [
+            (STATE, "filter_status"),
+            (TYPE, "filter_type"),
+            (SLOPE, "order"),
+            (CHANNELS, "lr_mode"),
+            (FREQUENCY, "freq"),
+            (GAIN, "gain"),
+            (Q, "q"),
+        ] {
+            set(of_band(b, field), format!("{id}{b}"));
+        }
+    }
+    ours
+}
+
+// ---- the comparison
+
+struct Both {
+    zl: Module,
+    ours: Module,
+}
+
+struct Outcome {
+    /// What is left with exactly the same values.
+    exact: f64,
+    /// What is left when the settings went through a preset.
+    imported: f64,
+    latency: u32,
+    preset: String,
+}
+
+/// The loudest difference, in dB relative to the loudest sample of `zl`. Filters against each
+/// other can leave nothing but rounding errors, so that counts as at least 120 dB below the input.
+fn left_over(zl: &[Vec<f64>; 2], ours: &[Vec<f64>; 2], channels: usize) -> f64 {
+    let (mut peak, mut most) = (INPUT_PEAK * 1e-6, 0.0f64);
+    for c in 0..channels {
+        for (a, b) in zl[c].iter().zip(&ours[c]) {
+            peak = peak.max(a.abs());
+            let d = (a - b).abs();
+            // not a number must not pass for silence
+            most = if d.is_nan() {
+                f64::INFINITY
+            } else {
+                most.max(d)
+            };
+        }
+    }
+    // an exact null has no level
+    20.0 * (most / peak).log10().max(-20.0)
+}
+
+fn silence(seconds: f64, rate: f64) -> [Vec<f64>; 2] {
+    [(); 2].map(|()| vec![0.0; (seconds * rate) as usize])
+}
+
+impl Both {
+    fn compare(&self, setup: &Setup, random: &mut Random) -> Result<Outcome> {
+        let (rate, channels) = (setup.rate, setup.channels);
+        let mut zl = self.zl.instance(rate, channels)?;
+        zl.start();
+        // in silence, so that nothing of the change is left in any filter
+        zl.process(&mut silence(setup.rest(), rate), &setup.for_zl(&zl)?);
+        let tree = tree(&zl.save())?;
+        let has = values(&tree);
+        for (n, b) in &setup.bands {
+            let near = |id: &str, want: f64| {
+                let got = has.get(&format!("{id}{n}")).copied().unwrap_or(f64::NAN);
+                if (got - want).abs() <= 1e-3 * want.abs().max(0.1) {
+                    Ok(())
+                } else {
+                    Err(format!("{id}{n} is {got} and not {want}"))
+                }
+            };
+            near("filter_type", b.kind as f64)?;
+            near("order", b.slope as f64)?;
+            near("lr_mode", b.mode as f64)?;
+            near("freq", b.hz)?;
+            near("gain", b.db)?;
+            near("q", b.q)?;
+        }
+        let preset = json!({"format": "ZLEqualizerPreset", "version": 1, "state": tree});
+        let preset = serde_json::to_string_pretty(&preset)?;
+        let imported = Values::default();
+        for (i, value) in tonal_alloy_preset::read(&preset)?.changes {
+            imported.set(i, value);
+        }
+        imported.set(BYPASS, f64::from(u8::from(setup.bypass)));
+
+        let sound = random.sound(rate as usize);
+        let mut reference = sound.clone();
+        zl.process(&mut reference, &[]);
+        let run = |values: &Values| -> Result<f64> {
+            let mut ours = self.ours.instance(rate, channels)?;
+            ours.load(values.save())?;
+            ours.start();
+            ours.process(&mut silence(0.1, rate), &[]);
+            let mut result = sound.clone();
+            ours.process(&mut result, &[]);
+            Ok(left_over(&reference, &result, channels))
+        };
+        Ok(Outcome {
+            exact: run(&translate(&has))?,
+            imported: run(&imported)?,
+            latency: zl.latency(),
+            preset,
+        })
+    }
+
+    /// The fewest bands of a setup that does not null which still leave more than `limit`.
+    fn shrink(&self, setup: &Setup, limit: f64) -> Result<Setup> {
+        let mut least = setup.clone();
+        let mut i = 0;
+        while i < least.bands.len() {
+            let mut less = least.clone();
+            less.bands.remove(i);
+            if self.compare(&less, &mut Random(1))?.exact > limit {
+                least = less;
+            } else {
+                i += 1;
+            }
+        }
+        Ok(least)
+    }
+
+    /// Changes settings during sound. Returns what is left around the change and well after it.
+    fn move_one(&self, random: &mut Random) -> Result<(f64, f64)> {
+        let rate = 48_000.0;
+        let mut setup = Setup::of(vec![(
+            0,
+            Band {
+                kind: 0,
+                slope: 1,
+                mode: 0,
+                hz: 400.0,
+                db: 6.0,
+                q: 1.0,
+                is_bypassed: false,
+            },
+        )]);
+        let mut zl = self.zl.instance(rate, 2)?;
+        zl.start();
+        zl.process(&mut silence(0.1, rate), &setup.for_zl(&zl)?);
+        let mut ours = self.ours.instance(rate, 2)?;
+        ours.load(translate(&values(&tree(&zl.save())?)).save())?;
+        ours.start();
+        let mut a = random.sound(48_000);
+        let mut b = a.clone();
+        zl.process(&mut a, &[]);
+        ours.process(&mut b, &[]);
+        let band = &mut setup.bands[0].1;
+        (band.hz, band.db, band.q) = (2500.0, -6.0, 0.5);
+        let for_zl = setup.for_zl(&zl)?;
+        let for_ours = [
+            ours.find("Band 1 Frequency", "2500")?,
+            ours.find("Band 1 Gain", "-6")?,
+            ours.find("Band 1 Q", "0.5")?,
+        ];
+        let mut moving = random.sound(4_800);
+        let mut moved = moving.clone();
+        zl.process(&mut moving, &for_zl);
+        ours.process(&mut moved, &for_ours);
+        let around = left_over(&moving, &moved, 2);
+        for _ in 0..2 {
+            a = random.sound(48_000);
+            b = a.clone();
+            zl.process(&mut a, &[]);
+            ours.process(&mut b, &[]);
+        }
+        Ok((around, left_over(&a, &b, 2)))
+    }
+}
+
+/// The worst of several comparisons.
+struct Group {
+    name: &'static str,
+    count: usize,
+    exact: (f64, String),
+    imported: (f64, String),
+    failures: usize,
+}
+
+impl Group {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            count: 0,
+            exact: (f64::NEG_INFINITY, String::new()),
+            imported: (f64::NEG_INFINITY, String::new()),
+            failures: 0,
+        }
+    }
+
+    fn add(&mut self, setup: &Setup, outcome: &Outcome) {
+        self.count += 1;
+        let limit = if setup.scale == 100.0 {
+            LIMIT_DB
+        } else {
+            SCALED_LIMIT_DB
+        };
+        if outcome.exact > limit || outcome.imported > IMPORT_LIMIT_DB || outcome.latency != 0 {
+            self.failures += 1;
+            if self.failures <= 3 {
+                println!(
+                    "FAILED {}: {:.0} dB, imported {:.0} dB, latency {}\n      {}",
+                    self.name,
+                    outcome.exact,
+                    outcome.imported,
+                    outcome.latency,
+                    setup.describe()
+                );
+            }
+        }
+        if outcome.exact > self.exact.0 {
+            self.exact = (outcome.exact, setup.describe());
+        }
+        if outcome.imported > self.imported.0 {
+            self.imported = (outcome.imported, setup.describe());
+        }
+    }
+
+    fn report(self) -> usize {
+        println!(
+            "{:<28} {:>4} setups  {:>5} dB  imported {:>5} dB  {} failed",
+            self.name,
+            self.count,
+            self.exact.0.round(),
+            self.imported.0.round(),
+            self.failures
+        );
+        self.failures
+    }
+}
+
+fn run() -> Result<usize> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let option = |name: &str| {
+        let at = arguments.iter().position(|a| a == name)?;
+        arguments.get(at + 1).map(String::as_str)
+    };
+    let (only, preset) = (option("--only"), option("--preset"));
+    let shrinks = arguments.iter().any(|a| a == "--shrink");
+    let [zl, ours, ..] = &arguments[..] else {
+        return Err("usage: null-test <ZL Equalizer 2.vst3> <Tonal Alloy.vst3> [options]".into());
+    };
+    host::prepare();
+    let both = Both {
+        zl: Module::open(Path::new(zl))?,
+        ours: Module::open(Path::new(ours))?,
+    };
+    let mut random = Random(0x1234_5678_9ABC_DEF1);
+    let mut failures = 0;
+
+    let mut group = Group::new("each type and slope");
+    for kind in 0..11 {
+        for slope in 0..7 {
+            let band = Band {
+                kind,
+                slope,
+                mode: 0,
+                hz: 1234.5,
+                db: -7.5,
+                q: 1.25,
+                is_bypassed: false,
+            };
+            let setup = Setup::of(vec![(slope, band)]);
+            group.add(&setup, &both.compare(&setup, &mut random)?);
+        }
+    }
+    failures += group.report();
+
+    let mut group = Group::new("one control at a time");
+    let plain = Band {
+        kind: 0,
+        slope: 1,
+        mode: 0,
+        hz: 800.0,
+        db: 6.0,
+        q: 1.0,
+        is_bypassed: false,
+    };
+    let mut setups = Vec::new();
+    let mut with = |change: &dyn Fn(&mut Setup)| {
+        let mut setup = Setup::of(vec![(3, plain)]);
+        change(&mut setup);
+        setups.push(setup);
+    };
+    for rate in RATES {
+        with(&|s| s.rate = rate);
+    }
+    for mode in 0..5 {
+        with(&|s| s.bands[0].1.mode = mode);
+        with(&|s| {
+            s.bands[0].1.mode = mode;
+            s.channels = 1;
+        });
+        with(&|s| {
+            s.bands.push((
+                1,
+                Band {
+                    mode,
+                    hz: 3000.0,
+                    ..plain
+                },
+            ))
+        });
+        with(&|s| {
+            s.bands.push((
+                9,
+                Band {
+                    mode,
+                    hz: 3000.0,
+                    ..plain
+                },
+            ))
+        });
+    }
+    for scale in [-100.0, 0.0, 50.0, 200.0] {
+        with(&|s| s.scale = scale);
+    }
+    for db in [-7.5, 11.25] {
+        with(&|s| s.output_db = db);
+    }
+    with(&|s| s.inverts = true);
+    with(&|s| s.bands[0].1.is_bypassed = true);
+    for hz in [10.0, 23_000.0, 30_000.0, 160_000.0] {
+        with(&|s| s.bands[0].1.hz = hz);
+    }
+    for q in [0.025, 25.0] {
+        with(&|s| s.bands[0].1.q = q);
+    }
+    for setup in &setups {
+        let outcome = both.compare(setup, &mut random)?;
+        group.add(setup, &outcome);
+    }
+    failures += group.report();
+
+    for (name, count, channels, structure, is_scaled) in [
+        ("random, stereo", 300, 2, 0, false),
+        ("random, mono", 100, 1, 0, false),
+        ("random with gain scale", 100, 2, 0, true),
+        ("ZL in state variable form", 60, 2, 1, false),
+        ("ZL in parallel, others only", 60, 2, 2, false),
+    ] {
+        // each group has numbers of its own, so that it can run alone
+        let seed = name.bytes().fold(7, |a, b| a * 31 + u64::from(b));
+        let mut random = Random(seed);
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let mut group = Group::new(name);
+        for _ in 0..count {
+            let mut setup = random.setup(channels, structure, is_scaled);
+            while setup.has_parallel_band() {
+                setup = random.setup(channels, structure, is_scaled);
+            }
+            let outcome = both.compare(&setup, &mut random)?;
+            if shrinks && outcome.exact > -120.0 && group.failures < 8 {
+                let least = both.shrink(&setup, -120.0)?;
+                println!("{:.0} dB, least: {}", outcome.exact, least.describe());
+            }
+            if let Some(file) = preset
+                && setup.bands.len() == 5
+                && !Path::new(file).exists()
+            {
+                std::fs::write(file, &outcome.preset)?;
+                println!("preset written to {file}:\n      {}", setup.describe());
+            }
+            group.add(&setup, &outcome);
+        }
+        failures += group.report();
+    }
+    if only.is_some() {
+        return Ok(failures);
+    }
+
+    let mut group = Group::new("bypass of the equalizer");
+    for channels in [1, 2] {
+        let mut setup = random.setup(channels, 0, true);
+        setup.bypass = true;
+        group.add(&setup, &both.compare(&setup, &mut random)?);
+    }
+    failures += group.report();
+
+    println!("not the same yet, ZL in parallel form:");
+    for (kind, slope) in [(0, 1), (0, 2), (1, 0), (1, 1), (3, 0), (3, 1)] {
+        let band = Band {
+            kind,
+            slope,
+            ..plain
+        };
+        let mut setup = Setup::of(vec![(0, band)]);
+        setup.structure = 2;
+        let left = both.compare(&setup, &mut random)?.exact;
+        println!(
+            "  one {} at {} dB/oct: {left:.0} dB",
+            TYPES[kind], SLOPES[slope]
+        );
+    }
+
+    let (around, after) = both.move_one(&mut random)?;
+    println!("a band that moves: {around:.0} dB at the change, {after:.0} dB a second later");
+    failures += usize::from(after > LIMIT_DB);
+
+    Ok(failures)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(n) => {
+            println!("{n} comparisons failed");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            println!("FAILED: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

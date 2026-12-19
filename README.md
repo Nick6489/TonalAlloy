@@ -53,7 +53,9 @@ A preset file holds all bands and the output settings, and one Ctrl+Z takes an i
 
 Everything is also in the menus, and the bands have a context menu.
 
-The [development plan](docs/development-plan.md) explains how it works, what was measured and what comes next.
+To match the sound of one recording to another, use [Tone Trace](https://github.com/dgl1984/ToneTrace/), a match EQ made for screen readers, too. Tonal Alloy has no match EQ of its own.
+
+[What matches ZL Equalizer 2](docs/zl-parity.md) lists what was compared and what differs. The [development plan](docs/development-plan.md) explains how it works, what was measured and what comes next.
 
 ## Build and test
 

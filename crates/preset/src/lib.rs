@@ -3,13 +3,19 @@
 //!
 //! Presets of ZL Equalizer 2 can be read, too, as far as both equalizers mean the same.
 
-use crate::model::{BANDS, OFF, ON, Values};
 use serde_json::{Map, Value, json};
 use std::path::Path;
+use tonal_alloy_dsp::BAND_COUNT as BANDS;
 use tonal_alloy_protocol::params::{
     BYPASS, CHANNELS, COUNT, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Param, Q, Range,
     SLOPE, STATE, TYPE, of_band, param,
 };
+
+/// The values of all parameters.
+pub type Values = [f64; COUNT];
+
+const OFF: f64 = 0.0;
+const ON: f64 = 2.0;
 
 /// What files are called, without the dot.
 pub const EXTENSION: &str = "tonalalloy";
@@ -62,6 +68,9 @@ fn insert(object: &mut Map<String, Value>, p: Param, plain: f64) {
 }
 
 /// Reads the text of a file. The error is a sentence for the user.
+///
+/// # Errors
+/// If it is not a preset, or damaged.
 pub fn read(text: &str) -> Result<Preset, String> {
     // Windows Notepad of old puts a mark in front
     let text = text.trim_start_matches('\u{feff}');
@@ -205,12 +214,12 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
             .find(|n| n["properties"]["id"].as_str() == Some(id))?;
         let value = match &node["properties"]["value"] {
             Value::Number(n) => n.as_f64()?,
-            // after a project was loaded, numbers are texts
+            // upstream writes every number as a text
             Value::String(text) => text.trim().parse().ok()?,
             _ => return None,
         };
-        // they are single precision: 123.4 comes as 123.40000152587891
-        (value as f32).to_string().parse().ok()
+        // single precision makes 123.40000152587891 of 123.4; no setting there has finer steps
+        Some((value * 1e3).round() / 1e3)
     };
     let is_on = |id: &str| get(id).is_some_and(|v| v >= 0.5);
 
@@ -254,7 +263,27 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
         3 => notes.push(phase_note("matched")),
         4 => notes.push(phase_note("mixed")),
         5 => notes.push(phase_note("zero")),
-        // minimum phase, state variable and parallel sound the same without dynamics
+        2 => {
+            // the others run one after the other there, too
+            let beside = (0..BANDS).filter(|b| {
+                let of = |field| values[of_band(*b, field)];
+                let most = match of(TYPE) as usize {
+                    0 => 2.0,
+                    1 | 3 => 1.0,
+                    _ => return false,
+                };
+                of(STATE) != OFF && of(SLOPE) <= most
+            });
+            let beside: Vec<_> = beside.map(|b| (b + 1).to_string()).collect();
+            if !beside.is_empty() {
+                notes.push(format!(
+                    "The filter structure is parallel there, which changes the sound of these \
+                     bands: {}. Here all bands run one after the other.",
+                    beside.join(", ")
+                ));
+            }
+        }
+        // minimum phase and state variable sound the same
         _ => {}
     }
     for (id, name) in [
@@ -284,6 +313,9 @@ fn phase_note(mode: &str) -> String {
 // ---- files
 
 /// Reads a preset file. The error is a sentence for the user.
+///
+/// # Errors
+/// If it is not a preset, or damaged.
 pub fn load(path: &Path) -> Result<Preset, String> {
     let cannot = |e: std::io::Error| format!("The file cannot be read: {e}.");
     if std::fs::metadata(path).map_err(cannot)?.len() > MAX_BYTES {
@@ -295,6 +327,9 @@ pub fn load(path: &Path) -> Result<Preset, String> {
 }
 
 /// Writes a preset file. One that exists is replaced only when the new one is complete.
+///
+/// # Errors
+/// If the system refuses.
 pub fn save(path: &Path, values: &Values) -> std::io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", std::process::id()));
@@ -319,7 +354,8 @@ pub fn file_name(track: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::BYPASSED;
+
+    const BYPASSED: f64 = 1.0;
 
     fn apply(preset: &Preset) -> Values {
         let mut values = defaults();
@@ -480,7 +516,7 @@ mod tests {
             ("freq0", single(123.4)),
             ("gain0", single(-6.21)),
             ("q0", single(0.707)),
-            // after a project was loaded, the numbers are texts
+            // upstream writes every number as a text
             ("filter_status23", json!("1.0")),
             ("filter_type23", json!("3.0")),
             ("order23", json!("4.0")),
@@ -512,6 +548,42 @@ mod tests {
             expected[of_band(23, 0)..].copy_from_slice(&last);
             assert_eq!(apply(&preset), expected);
         }
+    }
+
+    /// Made by ZL Equalizer 2 itself, through `tools/null-test`.
+    #[test]
+    fn a_real_preset_of_zl_equalizer_2_is_read() {
+        let text = include_str!("../tests/presets/zl-equalizer-2.json");
+        let preset = read(text).unwrap();
+        assert_eq!((preset.bands, &preset.notes), (5, &Vec::new()));
+        let values = apply(&preset);
+        assert_eq!(values[OUTPUT_GAIN], -4.06);
+        for (band, expected) in [
+            (2, [2.0, 5.0, 5.0, 2.0, 8493.7, 29.23, 4.603]),
+            (10, [2.0, 4.0, 4.0, 1.0, 1090.8, 9.14, 2.768]),
+            (17, [2.0, 10.0, 1.0, 1.0, 37.4, 8.55, 0.148]),
+            (19, [2.0, 2.0, 0.0, 2.0, 204.7, -29.09, 0.314]),
+            (21, [2.0, 4.0, 4.0, 1.0, 2149.7, 29.34, 0.097]),
+        ] {
+            assert_eq!(values[of_band(band, 0)..of_band(band + 1, 0)], expected);
+        }
+    }
+
+    #[test]
+    fn parallel_bands_are_named() {
+        let mut settings = vec![("total_filter_structure", json!("2.0"))];
+        for (status, kind, order, k, o) in [
+            ("filter_status0", "filter_type0", "order0", 0, 2),
+            ("filter_status1", "filter_type1", "order1", 0, 3),
+            ("filter_status2", "filter_type2", "order2", 1, 1),
+            ("filter_status3", "filter_type3", "order3", 3, 2),
+            ("filter_status4", "filter_type4", "order4", 9, 1),
+        ] {
+            settings.extend([(status, json!(2)), (kind, json!(k)), (order, json!(o))]);
+        }
+        let notes = read(&zl("Para", &settings)).unwrap().notes;
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("these bands: 1, 3."), "{}", notes[0]);
     }
 
     #[test]

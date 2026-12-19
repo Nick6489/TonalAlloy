@@ -6,7 +6,6 @@ use crate::model::{
     self, BYPASSED, Band, FREQUENCY_STEPS, GAIN_STEPS, Instance, ON, Q_STEPS, SCALE_STEPS, Steps,
     Values, real_slope, set_band, uses,
 };
-use crate::preset;
 use crate::speech::say;
 use exact_slider::{ExactSlider, Mapping};
 use quiet_list::{QuietList, Select, Step};
@@ -15,6 +14,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
+use tonal_alloy_preset as preset;
 use tonal_alloy_protocol::params::{
     BYPASS, CHANNELS, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Q, Range, SLOPE, STATE,
     TYPE, index_of, of_band, param,
