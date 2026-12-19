@@ -69,6 +69,13 @@ impl<R: Realization> Band<R> {
         self.incoming.set_target(db);
     }
 
+    /// Gives only what the band adds to its input, or the whole output. The band must be idle or
+    /// about to [settle](Self::settle), and then get a filter that has a parallel form.
+    pub(crate) fn set_parallel(&mut self, is_parallel: bool) {
+        self.current.set_parallel(is_parallel);
+        self.incoming.set_parallel(is_parallel);
+    }
+
     /// The filter asked for last.
     pub fn spec(&self) -> FilterSpec {
         self.waiting.unwrap_or(if self.is_crossfading() {
@@ -194,6 +201,8 @@ impl<R: Realization> Band<R> {
                 }
                 None => filter.run(io),
             };
+        // what is heard where the band is not: the input goes past it, or beside it
+        let input = if self.current.is_parallel() { 0.0 } else { 1.0 };
         let mut start = 0;
         while start < len && !self.is_idle() {
             let fading = self.presence.remaining() > 0;
@@ -242,7 +251,7 @@ impl<R: Realization> Band<R> {
             for i in 0..n {
                 let k = fade_curve(self.presence.next());
                 for c in 0..C {
-                    let dry = io[c][start + i];
+                    let dry = io[c][start + i] * input;
                     // exact at both ends: a bypassed band returns its input bit for bit
                     io[c][start + i] = if k == 1.0 {
                         wet[c][i]
@@ -252,6 +261,9 @@ impl<R: Realization> Band<R> {
                 }
             }
             start = end;
+        }
+        if self.current.is_parallel() {
+            io.into_iter().for_each(|c| c[start..].fill(0.0));
         }
     }
 }

@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 use tonal_alloy_design::{
     AnalogSection, Cascade, DirectForm, FilterSpec, FilterType, Response, Slope, StateVariable,
-    design, design_prototype,
+    design, design_parallel, design_prototype,
 };
 
 struct Case {
@@ -42,24 +42,31 @@ fn sections(line: &str, tag: &str) -> Vec<[f64; 5]> {
     values.chunks(5).map(|c| c.try_into().unwrap()).collect()
 }
 
+/// The filter and the sample rate of a case.
+fn described(line: &str) -> (FilterSpec, f64) {
+    let w: Vec<&str> = line.split(' ').collect();
+    let order: usize = w[2].parse().unwrap();
+    let number = |i: usize| w[i].parse::<f64>().unwrap();
+    let spec = FilterSpec {
+        kind: kind(w[1]),
+        slope: *Slope::ALL.iter().find(|s| s.order() == order).unwrap(),
+        frequency_hz: number(4),
+        gain_db: number(5),
+        q: number(6),
+    };
+    (spec, number(3))
+}
+
 fn cases() -> Vec<Case> {
     let text = include_str!("golden/coefficients.txt");
     let lines: Vec<&str> = text.lines().collect();
     lines
         .chunks(4)
         .map(|c| {
-            let w: Vec<&str> = c[0].split(' ').collect();
-            let order: usize = w[2].parse().unwrap();
-            let number = |i: usize| w[i].parse::<f64>().unwrap();
+            let (spec, sample_rate) = described(c[0]);
             Case {
-                spec: FilterSpec {
-                    kind: kind(w[1]),
-                    slope: *Slope::ALL.iter().find(|s| s.order() == order).unwrap(),
-                    frequency_hz: number(4),
-                    gain_db: number(5),
-                    q: number(6),
-                },
-                sample_rate: number(3),
+                spec,
+                sample_rate,
                 direct: sections(c[1], "df"),
                 state_variable: sections(c[2], "svf"),
                 ideal: sections(c[3], "ideal"),
@@ -123,6 +130,23 @@ fn digital_sections_match_the_reference() {
                 case.sample_rate
             );
         }
+    }
+    println!("worst relative difference {worst:e}");
+}
+
+#[test]
+fn parallel_sections_match_the_reference() {
+    let text = include_str!("golden/parallel.txt");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut worst = 0.0f64;
+    for case in lines.chunks(2) {
+        let (spec, sample_rate) = described(case[0]);
+        assert!(spec.has_parallel_form(), "{spec:?}");
+        let ours: Cascade<DirectForm> = design_parallel(&spec, sample_rate);
+        let ours: Vec<_> = ours.sections().iter().map(|s| s.0).collect();
+        let d = distance(&ours, &sections(case[1], "df"));
+        worst = worst.max(d);
+        assert!(d < TOLERANCE, "{spec:?} at {sample_rate} Hz: {d:e}");
     }
     println!("worst relative difference {worst:e}");
 }

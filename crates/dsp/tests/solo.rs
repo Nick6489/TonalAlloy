@@ -349,7 +349,12 @@ fn level(a: &[Vec<f64>; 2], channels: usize) -> f64 {
 
 #[test]
 fn the_deltas_add_up() {
-    for channels in [1, 2] {
+    for (is_parallel, channels) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let lively = || {
+            let mut eq = lively();
+            eq.set_parallel(is_parallel);
+            eq
+        };
         let input = [bursts(3, 30_000), bursts(8, 30_000)];
         let output = hear(lively(), None, channels);
         let [all, dynamics, fixed] = [Audition::All, Audition::AllDynamics, Audition::AllStatic]
@@ -377,6 +382,19 @@ fn the_deltas_add_up() {
             }
         }
     }
+}
+
+/// In parallel form every band works on the input, so the deltas of all bands make the whole one.
+#[test]
+fn in_parallel_form_the_bands_add_up() {
+    let of = |what| {
+        let mut eq = lively();
+        eq.set_parallel(true);
+        hear(eq, Some(what), 2)
+    };
+    let bands = (0..5).map(|band| of(Audition::Band(band)));
+    let all = bands.reduce(|a, b| sum(&a, &b)).unwrap();
+    assert!(worst(&all, &of(Audition::All), 2) < 1e-12);
 }
 
 /// A delta comes from where the band is: the first band alone makes the same one.

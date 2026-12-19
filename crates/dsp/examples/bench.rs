@@ -59,8 +59,16 @@ fn bench<R: Realization>(name: &str, spec: FilterSpec, bands: usize, ramp: bool)
 }
 
 /// Dynamic bands whose gain moves all the time, or rests because the signal stays quiet.
-fn bench_dynamic(name: &str, slope: Slope, bands: usize, threshold_db: f64, is_relative: bool) {
+fn bench_dynamic(
+    name: &str,
+    slope: Slope,
+    bands: usize,
+    threshold_db: f64,
+    is_relative: bool,
+    is_parallel: bool,
+) {
     let mut eq = Equalizer::<DirectForm>::new(48_000.0, Smoothing::default());
+    eq.set_parallel(is_parallel);
     for i in 0..bands {
         let spec = FilterSpec {
             slope,
@@ -111,10 +119,40 @@ fn bench_dynamic(name: &str, slope: Slope, bands: usize, threshold_db: f64, is_r
 }
 
 fn main() {
-    bench_dynamic("24 bells, moving", Slope::Db12, 24, -40.0, false);
-    bench_dynamic("24 bells, moving, relative", Slope::Db12, 24, -20.0, true);
-    bench_dynamic("24 bells, at rest", Slope::Db12, 24, 0.0, false);
-    bench_dynamic("24 steep bells, moving", Slope::Db48, 24, -40.0, false);
+    bench_dynamic("24 bells, moving", Slope::Db12, 24, -40.0, false, false);
+    bench_dynamic(
+        "24 bells, moving, relative",
+        Slope::Db12,
+        24,
+        -20.0,
+        true,
+        false,
+    );
+    bench_dynamic("24 bells, at rest", Slope::Db12, 24, 0.0, false, false);
+    bench_dynamic(
+        "24 steep bells, moving",
+        Slope::Db48,
+        24,
+        -40.0,
+        false,
+        false,
+    );
+    bench_dynamic(
+        "24 parallel bells, moving",
+        Slope::Db12,
+        24,
+        -40.0,
+        false,
+        true,
+    );
+    bench_dynamic(
+        "24 parallel bells, at rest",
+        Slope::Db12,
+        24,
+        0.0,
+        false,
+        true,
+    );
     if std::env::args().any(|a| a == "dynamic") {
         return;
     }

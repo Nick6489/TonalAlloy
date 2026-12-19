@@ -392,6 +392,19 @@ public static class Check {
             Until("the row forgets them, too", () => { PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero);
                 return !Rows(root)[1].Contains("dynamic") ? "" : null; });
 
+            var parallel = Find(root, ControlType.CheckBox, "Parallel form");
+            PostMessage(handle, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
+            Until("the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            for (int i = 0; i < 40 && Stop(Focus(handle)) != "CheckBox \"Parallel form\""; i++) {
+                var from = Focus(handle); Key(from, 9, false);
+                Until("Tab", () => { var w = Focus(handle); return w != from && w != IntPtr.Zero ? "" : null; });
+            }
+            Key(Focus(handle), 32, true); // Space
+            Until("the plugin hears of the parallel form", () => said("Drums: Parallel Form = On") ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("the parallel form is undone", () => said("Drums: Parallel Form = Off") && Value(parallel) == " = Off" ? "" : null);
+            Expect("the parallel form is switched on, and undone", true, log, ref failures);
+
             var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tonal-alloy-check-" + Process.GetCurrentProcess().Id);
             System.IO.Directory.CreateDirectory(folder);
             try {
@@ -457,7 +470,8 @@ public static class Check {
             } finally { System.IO.Directory.Delete(folder, true); }
 
             var stops = TabStops(handle);
-            Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane")), log, ref failures);
+            Expect("Tab reaches controls only: " + string.Join(", ", stops), !stops.Exists(x => x.StartsWith("Pane"))
+                && stops.Contains("CheckBox \"Parallel form\""), log, ref failures);
             Press(handle, "Add band");
             Until("the button adds a band", () => Rows(root).Count == 3 ? "" : null);
             KeyWith(handle, f6, false, false, "solo of the new band", () => last() == "Drums: solo Range(2)");

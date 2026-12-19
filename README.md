@@ -12,6 +12,7 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - 11 filter types with slopes from 6 to 96 dB per octave.
 - A response that follows the analog prototype up to the top of the spectrum.
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
+- Gentle bells and shelves side by side instead of one after the other, if you want that.
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
@@ -105,6 +106,12 @@ The window only shows settings that do something at the moment.
 | Detector filter | Like Band listens to what the band works on. Own has a type, frequency and Q of its own. |
 
 The choice Bypassed in the Dynamics box holds the band at its own gain, while its detector keeps listening.
+
+## Parallel form
+
+Normally every band works on what the band before it made. With the Parallel form check box after Gain scale, gentle bells and shelves all work on the input instead, and what each of them adds or takes away is summed. Two bells that overlap then add up to less than both gains in dB. This is the parallel structure of ZL Equalizer 2. It has no latency.
+
+It applies to bells up to 24 dB per octave and to low and high shelves up to 12. All other bands still work one after the other, after the parallel ones. A single band sounds different, too, because its shape is another one. Switching fades the bands out and in again, for about 20 ms.
 
 ## Build and test
 

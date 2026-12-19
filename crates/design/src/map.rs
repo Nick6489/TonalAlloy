@@ -18,6 +18,8 @@ const SIGMA: f64 = 2.00143;
 /// Value of `s` for every map except the high pass one.
 const S0: f64 = SIGMA * SIGMA * INV_PI_SQ;
 const S0_HIGH_PASS_INF: f64 = 4.0 * INV_PI_SQ;
+/// Where eq. (2.10) is bridged to the analog map, as frequency over sample rate.
+const BRIDGE: (f64, f64) = (0.4996419767299294, 0.515);
 
 /// A correction over frequency: a constant, a part odd around fs/2, and a part that follows
 /// either the Q or the order.
@@ -193,7 +195,6 @@ impl Map {
             return Self { r: analog, s };
         }
         // eq. (2.10)
-        const BRIDGE: (f64, f64) = (0.4996419767299294, 0.515);
         let r = if x <= BRIDGE.0 {
             S0 + cot_squared(2.0 * x)
         } else if x >= BRIDGE.1 {
@@ -275,6 +276,31 @@ impl Shape {
     pub(crate) fn shelf_factor(&self, gain: f64) -> Factor {
         Factor::damped(self.s - self.r * gain, self.l * gain, self.n * gain)
     }
+}
+
+/// What a bell in parallel form adds to its input at a gain of 1 more than unity: one minus a
+/// notch, so that it is exactly 1 at the frequency. The numerator and the denominator.
+pub(crate) fn parallel_bell(x: f64, q: f64) -> (Factor, Factor) {
+    let profile = Profile::of(FilterType::Peak);
+    let a = Map::new(x, &profile, 2).damped(x, &profile, q).over_q(q);
+    let y = a.s - a.r;
+    let denominator = Factor::damped(y, a.l, a.n);
+    let mut notch_y = y;
+    let mut nyquist = a.n / (denominator.nyquist + y.abs());
+    if x > BRIDGE.0 && x < BRIDGE.1 {
+        notch_y = if x <= 0.5 {
+            -cot_squared(2.0 * x)
+        } else {
+            // meets the map in value and slope at the end of the bridge, and is level at Nyquist
+            let t = (x - 0.5) / (BRIDGE.1 - 0.5);
+            let blend = t * t * (3.0 - 2.0 * t);
+            y * blend * blend
+        };
+        nyquist += y.abs() - notch_y.abs();
+    }
+    let notch_middle = 2.0 * notch_y.max(0.0).sqrt();
+    let numerator = Factor::new(0.0, nyquist, denominator.middle - notch_middle);
+    (numerator, denominator)
 }
 
 /// The notch has a fit of its own: its null must land on the frequency exactly.

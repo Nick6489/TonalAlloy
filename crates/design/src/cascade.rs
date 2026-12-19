@@ -4,7 +4,7 @@
 // Copyright (C) 2026 zsliu98, AGPL-3.0.
 //! From a filter to its cascade of first- and second-order sections.
 
-use crate::map::{Factor, Factors, Map, NotchShape, Profile, Shape};
+use crate::map::{Factor, Factors, Map, NotchShape, Profile, Shape, parallel_bell};
 use crate::prototype::AnalogSection;
 use crate::realize::Realization;
 use crate::response::{Complex, Response};
@@ -74,6 +74,32 @@ pub fn design<R: Realization>(spec: &FilterSpec, sample_rate: f64) -> Cascade<R>
     build::<Digital>(spec, sample_rate).map(R::realize)
 }
 
+/// Designs what a filter in parallel form adds to its input, for an added gain of 1: the output
+/// is the input plus `gain - 1` times this. `spec` must have a
+/// [parallel form](FilterSpec::has_parallel_form). Its gain does not matter.
+pub fn design_parallel<R: Realization>(spec: &FilterSpec, sample_rate: f64) -> Cascade<R> {
+    let kind = match spec.kind {
+        FilterType::LowShelf => FilterType::LowPass,
+        FilterType::HighShelf => FilterType::HighPass,
+        _ => {
+            let order = spec.slope.max(spec.kind.min_slope()).order();
+            let q = spec.q * bandwidth_scale(order);
+            let (numerator, denominator) = parallel_bell(spec.frequency_hz / sample_rate, q);
+            let section = R::realize(Factors::Second {
+                gain: 1.0,
+                numerator,
+                denominator,
+            });
+            let mut out = Cascade::default();
+            for _ in 0..order / 2 {
+                out.push(section);
+            }
+            return out;
+        }
+    };
+    design(&FilterSpec { kind, ..*spec }, sample_rate)
+}
+
 /// Designs the analog prototype the digital filter approximates.
 pub fn design_prototype(spec: &FilterSpec, sample_rate: f64) -> Cascade<AnalogSection> {
     build::<Analog>(spec, sample_rate)
@@ -139,8 +165,7 @@ fn build<D: Domain>(spec: &FilterSpec, sample_rate: f64) -> Sections<D> {
             }
         }
         FilterType::BandPass | FilterType::Notch => {
-            // identical sections, sharpened or widened so that the cascade keeps its width
-            let scale = (0.6 * LN_10 / order as f64).exp_m1().sqrt();
+            let scale = bandwidth_scale(order);
             let q = if kind == FilterType::BandPass {
                 q * scale
             } else {
@@ -158,6 +183,11 @@ fn build<D: Domain>(spec: &FilterSpec, sample_rate: f64) -> Sections<D> {
         FilterType::Peak => steep_bell::<D>(&mut out, x, sample_rate, db, order, q),
     }
     out
+}
+
+/// What sharpens or widens identical sections so that their cascade keeps its width.
+fn bandwidth_scale(order: usize) -> f64 {
+    (0.6 * LN_10 / order as f64).exp_m1().sqrt()
 }
 
 /// Q 0.7071 stays 0.7071; on either side a shelf's Q acts at half strength.

@@ -5,6 +5,7 @@
 // commit and writes what they compute, so the Rust port is compared with measured behaviour.
 //
 //   harness coeffs   > coefficients.txt
+//   harness parallel > parallel.txt
 //   harness audio    > audio.txt
 //   harness transitions <dir>
 //   harness bench
@@ -78,6 +79,44 @@ static void coeffs() {
                 const double f = rng.log(10, 160000), g = rng.lin(-30, 30), q = rng.log(0.025, 25);
                 coeffCase({type, order, f, g, q}, fs);
             }
+        }
+    }
+}
+
+// What Parallel::updateCoeffs designs for the bands that run beside the others.
+template <class Coeff>
+static void emitParallel(const char* tag, const FilterParameters& p, const double fs) {
+    Sections c{};
+    size_t n{};
+    if (p.filter_type == kPeak) {
+        n = FilterDesign::updateParallelPeakCoeffs<Coeff>(p.order, p.freq / fs, p.q, c);
+    } else {
+        const auto type = p.filter_type == kLowShelf ? kLowPass : kHighPass;
+        n = FilterDesign::updateCoeffs<Coeff>(type, p.order, p.freq, fs, p.gain, p.q, c);
+    }
+    std::printf("%s %zu", tag, n);
+    for (size_t i = 0; i < n; ++i) for (const double v : c[i]) { std::printf(" %.17g", v); }
+    std::printf("\n");
+}
+
+static void parallel() {
+    constexpr std::array<double, 5> rates{44100, 48000, 96000, 192000, 384000};
+    Rng rng;
+    const auto one = [](const FilterParameters& p, const double fs) {
+        std::printf("case %s %zu %.17g %.17g %.17g %.17g\n", kNames[p.filter_type], p.order, fs, p.freq, p.gain, p.q);
+        emitParallel<IvantsovCoeff>("df", p, fs);
+    };
+    for (const auto& [type, order] : std::initializer_list<std::pair<FilterType, size_t>>{
+             {kPeak, 2}, {kPeak, 4}, {kLowShelf, 1}, {kLowShelf, 2}, {kHighShelf, 1}, {kHighShelf, 2}}) {
+        one({type, order, 1000.0, 6.0, 0.707}, 48000);
+        one({type, order, 10.0, -30.0, 0.025}, 384000);
+        // on both sides of Nyquist and inside the bridge around it
+        for (const double f : {23980.0, 23990.0, 24000.0, 24200.0, 24700.0, 24800.0}) { one({type, order, f, 9.0, 1.0}, 48000); }
+        one({type, order, 160000.0, 30.0, 25.0}, 44100);
+        for (int i = 0; i < 24; ++i) {
+            const double fs = rates[static_cast<size_t>(rng.unit() * 5.0)];
+            const double f = rng.log(10, 160000), g = rng.lin(-30, 30), q = rng.log(0.025, 25);
+            one({type, order, f, g, q}, fs);
         }
     }
 }
@@ -222,6 +261,7 @@ static void benchOne(const char* name, const FilterParameters& p, const size_t b
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "coeffs") { coeffs(); }
+    else if (mode == "parallel") { parallel(); }
     else if (mode == "audio") { audio(); }
     else if (mode == "transitions" && argc > 2) { transitions(argv[2]); }
     else if (mode == "bench") {
@@ -232,6 +272,6 @@ int main(int argc, char** argv) {
         benchOne<TDF<double, 16>>("df highpass96 x1", hp, 1, false);
         benchOne<SVF<double, 16>>("svf highpass96 x1", hp, 1, false);
         benchOne<TDF<double, 16>>("df peak12 x24 Q-ramp", peak, 24, true);
-    } else { std::fprintf(stderr, "usage: harness coeffs|audio|transitions <dir>|bench\n"); return 2; }
+    } else { std::fprintf(stderr, "usage: harness coeffs|parallel|audio|transitions <dir>|bench\n"); return 2; }
     return 0;
 }

@@ -39,16 +39,18 @@ const fn field(name: &'static str, unit: &'static str, range: Range, default: f6
 const OFF_ON: Range = Range::Choice(&["Off", "On"]);
 
 /// The position in this list is the identifier. Only ever add at the end.
-static GLOBAL: [Field; 4] = [
+static GLOBAL: [Field; 5] = [
     field("Bypass", "", OFF_ON, 0.0),
     field("Output Gain", "dB", Range::Linear(-30.0, 30.0), 0.0),
     field("Gain Scale", "%", Range::Linear(-100.0, 200.0), 100.0),
     field("Invert Polarity", "", OFF_ON, 0.0),
+    field("Parallel Form", "", OFF_ON, 0.0),
 ];
 pub const BYPASS: usize = 0;
 pub const OUTPUT_GAIN: usize = 1;
 pub const GAIN_SCALE: usize = 2;
 pub const INVERT: usize = 3;
+pub const PARALLEL: usize = 4;
 
 /// How many parameters a band has.
 pub const FIELDS: usize = 29;
@@ -445,6 +447,7 @@ mod tests {
             (1, "Output Gain", "-30.00", "30.00"),
             (2, "Gain Scale", "-100.0", "200.0"),
             (3, "Invert Polarity", "Off", "On"),
+            (4, "Parallel Form", "Off", "On"),
             (64, "Band 1 State", "Off", "On"),
             (65, "Band 1 Type", "Bell", "Flat Gain"),
             (66, "Band 1 Slope", "6 dB/oct", "96 dB/oct"),
@@ -486,7 +489,7 @@ mod tests {
         for i in 0..COUNT {
             assert_eq!(index_of(param(i).id()), Some(i));
         }
-        for id in [4, 63, 64 + 29, 25 * 64, u32::MAX] {
+        for id in [5, 63, 64 + 29, 25 * 64, u32::MAX] {
             assert_eq!(index_of(id), None);
         }
     }

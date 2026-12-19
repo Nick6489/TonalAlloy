@@ -41,7 +41,10 @@ pub fn write(values: &Values) -> String {
     root.insert("format".into(), FORMAT.into());
     root.insert("version".into(), VERSION.into());
     for i in (0..of_band(0, 0)).filter(|i| *i != BYPASS) {
-        insert(&mut root, param(i), values[i]);
+        // newer than the format: without it, older editors have nothing to report
+        if i != PARALLEL || values[i] != OFF {
+            insert(&mut root, param(i), values[i]);
+        }
     }
     let bands = (0..BANDS).filter(|b| values[of_band(*b, STATE)] != OFF);
     let bands = bands.map(|b| {
@@ -290,29 +293,10 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
         }
     }
     match get("total_filter_structure").unwrap_or(0.0) as usize {
+        2 => values[PARALLEL] = 1.0,
         3 => notes.push(phase_note("matched")),
         4 => notes.push(phase_note("mixed")),
         5 => notes.push(phase_note("zero")),
-        2 => {
-            // the others run one after the other there, too
-            let beside = (0..BANDS).filter(|b| {
-                let of = |field| values[of_band(*b, field)];
-                let most = match of(TYPE) as usize {
-                    0 => 2.0,
-                    1 | 3 => 1.0,
-                    _ => return false,
-                };
-                of(STATE) != OFF && of(SLOPE) <= most
-            });
-            let beside: Vec<_> = beside.map(|b| (b + 1).to_string()).collect();
-            if !beside.is_empty() {
-                notes.push(format!(
-                    "The filter structure is parallel there, which changes the sound of these \
-                     bands: {}. Here all bands run one after the other.",
-                    beside.join(", ")
-                ));
-            }
-        }
         // minimum phase and state variable sound the same
         _ => {}
     }
@@ -666,20 +650,17 @@ mod tests {
     }
 
     #[test]
-    fn parallel_bands_are_named() {
-        let mut settings = vec![("total_filter_structure", json!("2.0"))];
-        for (status, kind, order, k, o) in [
-            ("filter_status0", "filter_type0", "order0", 0, 2),
-            ("filter_status1", "filter_type1", "order1", 0, 3),
-            ("filter_status2", "filter_type2", "order2", 1, 1),
-            ("filter_status3", "filter_type3", "order3", 3, 2),
-            ("filter_status4", "filter_type4", "order4", 9, 1),
-        ] {
-            settings.extend([(status, json!(2)), (kind, json!(k)), (order, json!(o))]);
+    fn the_parallel_form_is_kept() {
+        for (structure, is_parallel) in [("0.0", 0.0), ("1.0", 0.0), ("2.0", 1.0)] {
+            let settings = [("total_filter_structure", json!(structure))];
+            let preset = read(&zl("Para", &settings)).unwrap();
+            assert!(preset.notes.is_empty());
+            let values = apply(&preset);
+            assert_eq!(values[PARALLEL], is_parallel);
+            let text = write(&values);
+            assert_eq!(text.contains("Parallel Form"), is_parallel == 1.0);
+            assert_eq!(apply(&read(&text).unwrap()), values);
         }
-        let notes = read(&zl("Para", &settings)).unwrap().notes;
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("these bands: 1, 3."), "{}", notes[0]);
     }
 
     #[test]

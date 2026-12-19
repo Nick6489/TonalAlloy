@@ -11,6 +11,7 @@ bash tools/reference-harness/build.sh target/reference
 H=target/reference/harness.exe
 
 $H coeffs > crates/design/tests/golden/coefficients.txt
+$H parallel > crates/design/tests/golden/parallel.txt
 $H audio > crates/dsp/tests/golden/audio.txt
 
 mkdir -p target/reference/transitions

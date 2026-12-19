@@ -202,7 +202,7 @@ pub struct Page {
     moved_label: StaticText,
     /// Settings of the whole equalizer, by index.
     output: [(usize, ExactSlider); 2],
-    switches: [(usize, CheckBox); 2],
+    switches: [(usize, CheckBox); 3],
     /// The parameters the user holds, with the time of the last change.
     held: RefCell<HashMap<usize, Instant>>,
     /// Our own recent changes, each with what the plugin has reported since.
@@ -490,6 +490,7 @@ impl Page {
         };
         let output = [(OUTPUT_GAIN, output_gain), (GAIN_SCALE, scale)]
             .map(|(index, look)| (index, slider(&form, &panel, index, &look)));
+        let parallel = form.check_box("Pa&rallel form");
         let invert = form.check_box("Invert &polarity");
         let bypass_all = form.check_box("Byp&ass equalizer");
         let below = form;
@@ -522,7 +523,7 @@ impl Page {
             solo,
             moved_label,
             output,
-            switches: [(INVERT, invert), (BYPASS, bypass_all)],
+            switches: [(PARALLEL, parallel), (INVERT, invert), (BYPASS, bypass_all)],
             held: RefCell::default(),
             recent: RefCell::default(),
             moved: Cell::default(),

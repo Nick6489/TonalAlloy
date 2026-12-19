@@ -162,6 +162,15 @@ impl FilterSpec {
         }
     }
 
+    /// Whether the filter can run beside others instead of after them: a gentle bell or shelf.
+    pub fn has_parallel_form(&self) -> bool {
+        match self.kind {
+            FilterType::Peak => self.slope <= Slope::Db24,
+            FilterType::LowShelf | FilterType::HighShelf => self.slope <= Slope::Db12,
+            _ => false,
+        }
+    }
+
     /// Whether going to `other` needs another arrangement of sections, not just other values.
     pub fn layout_differs(&self, other: &Self) -> bool {
         self.kind != other.kind || (self.kind.has_slope() && self.slope != other.slope)

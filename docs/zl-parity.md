@@ -12,7 +12,7 @@ Tonal Alloy is based on ZL Equalizer 2. This page says where the two sound the s
 
 ## The same
 
-Measured on 18 December 2026, worst case of each group:
+Measured on 18 December 2026, and the parallel form on 19 December, worst case of each group:
 
 | Compared | Setups | What is left |
 |---|---|---|
@@ -22,6 +22,10 @@ Measured on 18 December 2026, worst case of each group:
 | Random setups, mono | 100 | -100 dB |
 | Random setups with a gain scale | 100 | -135 dB |
 | ZL Equalizer 2 in state variable form | 60 | -187 dB |
+| Parallel form, each type at each slope | 77 | -263 dB |
+| Parallel form, random setups, stereo | 150 | -186 dB |
+| Parallel form, random setups, mono | 60 | -156 dB |
+| Parallel form with dynamics, random setups | 100 | -194 dB |
 | Bypass of the equalizer | 2 | nothing |
 | Dynamics, one setting at a time, also with the sidechain | 42 | -166 dB |
 | Dynamics, random setups, stereo, half of them with the sidechain | 150 | -198 dB |
@@ -51,7 +55,6 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 
 | What | State |
 |---|---|
-| Parallel form | Bells up to 24 dB per octave and shelves up to 12 sound different there, even a single one: about -20 dB is left. All other bands null, at -197 dB. Planned for Phase 3. |
 | Pass scale | Planned for Phase 3 |
 | Matched, mixed and zero phase | Planned for Phase 4 |
 | Static and automatic gain compensation | Planned for Phase 5 |

@@ -4,7 +4,9 @@
 //! One filter of fixed type and slope, with smoothed values.
 
 use crate::smooth::{Glide, Ramp, Smoothing};
-use tonal_alloy_design::{Cascade, FilterSpec, GainDesign, MAX_SECTIONS, Realization, design};
+use tonal_alloy_design::{
+    Cascade, FilterSpec, GainDesign, MAX_SECTIONS, Realization, db_to_gain, design, design_parallel,
+};
 
 /// The most channels a filter processes together.
 pub const MAX_CHANNELS: usize = 2;
@@ -38,6 +40,10 @@ pub struct ParametricFilter<R> {
     gain_design: Option<GainDesign>,
     log_q: Glide,
     cascade: Cascade<R>,
+    /// Whether the output is only what the filter adds to its input.
+    is_parallel: bool,
+    /// The gain after the sections in parallel form, which do not depend on the filter's gain.
+    added: f64,
     state: [ChannelState; MAX_CHANNELS],
 }
 
@@ -62,6 +68,8 @@ impl<R: Realization> ParametricFilter<R> {
             gain_design: None,
             log_q: Glide::at(0.0, smoothing.path),
             cascade: Cascade::default(),
+            is_parallel: false,
+            added: 0.0,
             state: [[[0.0; 2]; MAX_SECTIONS]; MAX_CHANNELS],
         };
         filter.jump(spec);
@@ -88,6 +96,26 @@ impl<R: Realization> ParametricFilter<R> {
         self.state = [[[0.0; 2]; MAX_SECTIONS]; MAX_CHANNELS];
     }
 
+    /// Gives only what the filter adds to its input, or the whole output. It needs a
+    /// [`jump`](Self::jump) afterwards, to a filter that has a parallel form.
+    pub(crate) fn set_parallel(&mut self, is_parallel: bool) {
+        self.is_parallel = is_parallel;
+    }
+
+    pub(crate) fn is_parallel(&self) -> bool {
+        self.is_parallel
+    }
+
+    /// Takes the sections and the gain of `spec`.
+    fn become_spec(&mut self, spec: &FilterSpec) {
+        self.cascade = if self.is_parallel {
+            self.added = db_to_gain(spec.gain_db) - 1.0;
+            design_parallel(spec, self.sample_rate)
+        } else {
+            design(spec, self.sample_rate)
+        };
+    }
+
     /// Becomes `spec` at once, whatever its type, and forgets the signal.
     pub fn jump(&mut self, spec: FilterSpec) {
         self.spec = spec.sanitized();
@@ -95,7 +123,8 @@ impl<R: Realization> ParametricFilter<R> {
         self.log_frequency = Ramp::at(self.spec.frequency_hz.log2());
         self.gain_db = Glide::at(self.spec.gain_db, self.smoothing.path);
         self.log_q = Glide::at(self.spec.q.log2(), self.smoothing.path);
-        self.cascade = design(&self.spec, self.sample_rate);
+        let spec = self.spec;
+        self.become_spec(&spec);
         self.reset();
     }
 
@@ -173,24 +202,32 @@ impl<R: Realization> ParametricFilter<R> {
                 let (own, target) = (self.gain_db.next(), self.target_db.next());
                 let gain_db = own + positions[n] * (target - own);
                 let (log_frequency, log_q) = (self.log_frequency.next(), self.log_q.next());
-                // a difference of -190 dB is not worth a design
-                if is_gliding || (gain_db - self.designed_db).abs() > 1e-9 {
+                if self.is_parallel && !is_gliding {
+                    // the sections stay as they are
+                    self.added = db_to_gain(gain_db) - 1.0;
+                } else if is_gliding
+                    // a difference of -190 dB is not worth a design
+                    || (gain_db - self.designed_db).abs() > 1e-9
+                {
                     let is_there = self.log_frequency.remaining() == 0 && !self.log_q.is_moving();
-                    self.cascade = if is_there {
-                        self.gain_design
-                            .get_or_insert_with(|| GainDesign::new(&self.spec, self.sample_rate))
-                            .at(gain_db)
+                    if !is_there {
+                        self.become_spec(&FilterSpec {
+                            frequency_hz: log_frequency.exp2(),
+                            gain_db,
+                            q: log_q.exp2(),
+                            ..self.spec
+                        });
+                    } else if self.is_parallel {
+                        self.become_spec(&FilterSpec {
+                            gain_db,
+                            ..self.spec
+                        });
                     } else {
-                        design(
-                            &FilterSpec {
-                                frequency_hz: log_frequency.exp2(),
-                                gain_db,
-                                q: log_q.exp2(),
-                                ..self.spec
-                            },
-                            self.sample_rate,
-                        )
-                    };
+                        self.cascade = self
+                            .gain_design
+                            .get_or_insert_with(|| GainDesign::new(&self.spec, self.sample_rate))
+                            .at(gain_db);
+                    }
                     self.designed_db = gain_db;
                 }
                 self.tick(&mut io, n);
@@ -207,7 +244,8 @@ impl<R: Realization> ParametricFilter<R> {
     /// Designs the filter for rest, after its gain has followed a detector.
     pub(crate) fn redesign(&mut self) {
         if !self.is_moving() {
-            self.cascade = design(&self.spec, self.sample_rate);
+            let spec = self.spec;
+            self.become_spec(&spec);
         }
     }
 
@@ -223,7 +261,7 @@ impl<R: Realization> ParametricFilter<R> {
                     section.tick(x, state)
                 };
             }
-            io[c][n] = x;
+            io[c][n] = if self.is_parallel { x * self.added } else { x };
         }
     }
 
@@ -252,6 +290,9 @@ impl<R: Realization> ParametricFilter<R> {
                 self.state[c][i] = states[c];
             }
         }
+        if self.is_parallel {
+            io.into_iter().flatten().for_each(|x| *x *= self.added);
+        }
     }
 
     /// Designs the filter anew for every sample. Coefficients are never interpolated: every
@@ -266,12 +307,8 @@ impl<R: Realization> ParametricFilter<R> {
                 q: self.log_q.next().exp2(),
                 ..self.spec
             };
-            self.cascade = if self.is_moving() {
-                design(&now, self.sample_rate)
-            } else {
-                // exactly the values asked for, not their logarithms' round trip
-                design(&self.spec, self.sample_rate)
-            };
+            // at the end exactly the values asked for, not their logarithms' round trip
+            self.become_spec(&if self.is_moving() { now } else { self.spec });
             self.tick(&mut io, n);
             if !self.is_moving() {
                 return n + 1;

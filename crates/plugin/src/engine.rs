@@ -128,6 +128,7 @@ impl Engine {
             (_, params::OUTPUT_GAIN) => self.equalizer.set_output_gain(plain),
             (_, params::GAIN_SCALE) => self.equalizer.set_gain_scale(plain / 100.0),
             (_, params::INVERT) => self.equalizer.set_inverted(plain >= 0.5),
+            (_, params::PARALLEL) => self.equalizer.set_parallel(plain >= 0.5),
             _ => {}
         }
     }

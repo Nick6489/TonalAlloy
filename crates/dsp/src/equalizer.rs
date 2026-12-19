@@ -33,6 +33,14 @@ impl ChannelMode {
     pub const ALL: [Self; 5] = [Self::Stereo, Self::Left, Self::Right, Self::Mid, Self::Side];
 }
 
+/// Where in the signal path a band works.
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    mode: ChannelMode,
+    /// Beside the other bands instead of after them.
+    is_parallel: bool,
+}
+
 struct Slot<R> {
     band: Band<R>,
     /// The same band, held at its own gain. Runs only for a solo that needs it.
@@ -48,14 +56,17 @@ struct Slot<R> {
     /// The filter asked for, before gain scaling.
     spec: FilterSpec,
     state: BandState,
-    mode: ChannelMode,
-    /// Differs from `mode` while the band fades out to change channels.
-    wanted_mode: ChannelMode,
+    place: Place,
+    /// Differs from `place` while the band fades out to move.
+    wanted: Place,
 }
 
 /// The equalizer. Bands run one after the other: first all stereo ones, then left, right, mid
 /// and side. The groups matter because left or right bands and mid or side bands do not give
 /// the same result in another order. Within a group, and on a mono signal, they run by number.
+///
+/// In parallel form, gentle bells and shelves come before all that. Each of them works on the
+/// input, and what they add is summed.
 ///
 /// Memory is allocated when it is created and never again.
 pub struct Equalizer<R> {
@@ -64,6 +75,7 @@ pub struct Equalizer<R> {
     soloed: Option<Audition>,
     solo: Solo<R>,
     gain_scale: f64,
+    is_parallel: bool,
     output_db: Glide,
     /// From 1 to -1 when the polarity is inverted.
     polarity: Ramp,
@@ -80,6 +92,10 @@ impl<R: Realization> Equalizer<R> {
     /// If the sample rate is not a positive number.
     pub fn new(sample_rate: f64, smoothing: Smoothing) -> Self {
         let spec = FilterSpec::default();
+        let place = Place {
+            mode: ChannelMode::Stereo,
+            is_parallel: false,
+        };
         Self {
             slots: (0..BAND_COUNT)
                 .map(|_| Slot {
@@ -92,13 +108,14 @@ impl<R: Realization> Equalizer<R> {
                     dynamics: Dynamics::default(),
                     spec,
                     state: BandState::Off,
-                    mode: ChannelMode::Stereo,
-                    wanted_mode: ChannelMode::Stereo,
+                    place,
+                    wanted: place,
                 })
                 .collect(),
             soloed: None,
             solo: Solo::new(sample_rate, smoothing),
             gain_scale: 1.0,
+            is_parallel: false,
             output_db: Glide::at(0.0, smoothing.path),
             polarity: Ramp::at(1.0),
             presence: Ramp::at(1.0),
@@ -107,8 +124,8 @@ impl<R: Realization> Equalizer<R> {
         }
     }
 
-    /// Sets everything about one band. A band that changes channels fades out, moves, and
-    /// fades in again.
+    /// Sets everything about one band. A band that changes channels, or goes from parallel form
+    /// to series, fades out, moves, and fades in again.
     ///
     /// # Panics
     /// If there is no such band.
@@ -122,13 +139,27 @@ impl<R: Realization> Equalizer<R> {
         let slot = &mut self.slots[index];
         slot.spec = spec.sanitized();
         slot.state = state;
-        slot.wanted_mode = mode;
-        if mode != slot.mode && !slot.band.is_idle() {
+        slot.wanted.mode = mode;
+        self.move_band(index);
+        self.follow_solo(index);
+    }
+
+    /// Lets gentle bells and shelves work beside each other, or all bands one after the other.
+    pub fn set_parallel(&mut self, is_parallel: bool) {
+        if std::mem::replace(&mut self.is_parallel, is_parallel) != is_parallel {
+            (0..BAND_COUNT).for_each(|index| self.move_band(index));
+        }
+    }
+
+    /// Brings a band to where it belongs, with everything asked for.
+    fn move_band(&mut self, index: usize) {
+        let slot = &mut self.slots[index];
+        slot.wanted.is_parallel = self.is_parallel && slot.spec.has_parallel_form();
+        if slot.wanted != slot.place && !slot.band.is_idle() {
             slot.each(|b| b.set_state(BandState::Off));
         } else {
             slot.settle(self.gain_scale);
         }
-        self.follow_solo(index);
     }
 
     /// Sets everything about the dynamics of one band. They need a type that has a gain.
@@ -167,7 +198,7 @@ impl<R: Realization> Equalizer<R> {
         let mode = if matches!(what, Audition::Detector(_)) {
             slot.dynamics.channels
         } else {
-            slot.wanted_mode
+            slot.wanted.mode
         };
         is_there.then_some((what, slot.spec, mode))
     }
@@ -191,6 +222,10 @@ impl<R: Realization> Equalizer<R> {
         if scale.is_finite() && scale != self.gain_scale {
             self.gain_scale = scale;
             for slot in &mut self.slots {
+                if slot.place != slot.wanted {
+                    // it gets its new filter where that belongs, with this scale
+                    continue;
+                }
                 let spec = slot.scaled(scale);
                 slot.each(|b| b.set_spec(spec));
                 slot.settle_dynamics(scale);
@@ -263,11 +298,11 @@ impl<R: Realization> Equalizer<R> {
         assert!(is_even, "channel lengths differ");
         let mut start = 0;
         while start < len {
-            // a piece ends where a band changes channels, so that it does so on time
+            // a piece ends where a band moves, so that it does so on time
             let n = self
                 .slots
                 .iter()
-                .filter(|s| s.mode != s.wanted_mode)
+                .filter(|s| s.place != s.wanted)
                 .map(|s| s.band.fade_remaining())
                 .chain(self.solo.until_change())
                 .fold(CHUNK.min(len - start), usize::min)
@@ -328,7 +363,7 @@ impl<R: Realization> Equalizer<R> {
             let solo = self.solo.render(&dry, &tap, n);
             self.finish(&dry, solo.as_ref(), &mut piece);
             for slot in &mut self.slots {
-                if slot.mode != slot.wanted_mode && slot.band.is_idle() {
+                if slot.place != slot.wanted && slot.band.is_idle() {
                     slot.settle(self.gain_scale);
                 }
             }
@@ -389,43 +424,69 @@ fn run_chain<R: Realization>(
     solo: Option<Audition>,
     tap: &mut [[f64; CHUNK]; 2],
 ) {
-    if io.len() == 1 {
-        // every band works on all of it, so there are no groups. Their order matters as soon as
-        // gains move
-        for (index, slot) in slots.iter_mut().enumerate() {
-            let solo = solo.filter(|s| s.band() == Some(index));
-            slot.run(io, which, solo, 1, tap);
+    if slots
+        .iter()
+        .any(|s| s.place.is_parallel && !s.band.is_idle())
+    {
+        let mut input = [[0.0; CHUNK]; 2];
+        for (input, io) in input.iter_mut().zip(&*io) {
+            input[..io.len()].copy_from_slice(io);
         }
-        return;
+        run_groups(slots, io, Some(&mut input), which, solo, tap);
     }
+    run_groups(slots, io, None, which, solo, tap);
+}
+
+/// Runs the bands that work on `input` and adds what they give, or without it those that work one
+/// after the other.
+fn run_groups<R: Realization>(
+    slots: &mut [Slot<R>],
+    io: &mut [&mut [f64]],
+    mut input: Option<&mut [[f64; CHUNK]; 2]>,
+    which: Which,
+    solo: Option<Audition>,
+    tap: &mut [[f64; CHUNK]; 2],
+) {
+    let (outputs, n) = (io.len(), io[0].len());
     for mode in ChannelMode::ALL {
+        // on a mono signal every band works on all of it, so there are no groups. The order of
+        // the bands matters as soon as gains move
+        if outputs == 1 && mode != ChannelMode::Stereo {
+            break;
+        }
         let mut is_mid_side = false;
         for (index, slot) in slots.iter_mut().enumerate() {
-            if slot.mode != mode || slot.band.is_idle() {
+            let is_here = outputs == 1 || slot.place.mode == mode;
+            if !is_here || slot.place.is_parallel != input.is_some() || slot.band.is_idle() {
                 continue;
             }
-            let solo = solo.filter(|s| s.band() == Some(index));
-            let [left, right] = io else { continue };
-            match mode {
-                ChannelMode::Stereo => slot.run(&mut [left, right], which, solo, 2, tap),
-                ChannelMode::Left => slot.run(&mut [left], which, solo, 2, tap),
-                ChannelMode::Right => slot.run(&mut [right], which, solo, 2, tap),
-                ChannelMode::Mid | ChannelMode::Side => {
-                    if !is_mid_side {
-                        is_mid_side = true;
-                        to_mid_side(left, right);
-                    }
-                    let channel = if mode == ChannelMode::Mid {
-                        left
-                    } else {
-                        right
-                    };
-                    slot.run(&mut [channel], which, solo, 2, tap);
+            if matches!(mode, ChannelMode::Mid | ChannelMode::Side)
+                && !is_mid_side
+                && let [left, right] = io
+            {
+                is_mid_side = true;
+                to_mid_side(left, right);
+                if let Some([left, right]) = input.as_deref_mut() {
+                    to_mid_side(&mut left[..n], &mut right[..n]);
                 }
+            }
+            let channels = match mode {
+                ChannelMode::Stereo => 0..outputs,
+                ChannelMode::Left | ChannelMode::Mid => 0..1,
+                ChannelMode::Right | ChannelMode::Side => 1..2,
+            };
+            let solo = solo.filter(|s| s.band() == Some(index));
+            let io = &mut io[channels.clone()];
+            match input.as_deref() {
+                Some(input) => slot.run_beside(&input[channels], io, which, solo, outputs, tap),
+                None => slot.run(io, which, solo, outputs, tap),
             }
         }
         if is_mid_side && let [left, right] = io {
             to_left_right(left, right);
+            if let Some([left, right]) = input.as_deref_mut() {
+                to_left_right(&mut left[..n], &mut right[..n]);
+            }
         }
     }
 }
@@ -536,6 +597,26 @@ impl<R: Realization> Slot<R> {
         Some((heard, channels))
     }
 
+    /// Lets the band work on `input`, and adds what it gives to `io`.
+    fn run_beside(
+        &mut self,
+        input: &[[f64; CHUNK]],
+        io: &mut [&mut [f64]],
+        which: Which,
+        solo: Option<Audition>,
+        outputs: usize,
+        tap: &mut [[f64; CHUNK]; 2],
+    ) {
+        let n = io[0].len();
+        let mut added = [[0.0; CHUNK]; 2];
+        added[..input.len()].copy_from_slice(input);
+        let mut parts = added.each_mut().map(|c| &mut c[..n]);
+        self.run(&mut parts[..io.len()], which, solo, outputs, tap);
+        for (io, added) in io.iter_mut().zip(&added) {
+            io.iter_mut().zip(added).for_each(|(x, a)| *x += a);
+        }
+    }
+
     /// Runs the band over the channels it works on. `outputs` is how many the equalizer has.
     fn run(
         &mut self,
@@ -571,6 +652,10 @@ impl<R: Realization> Slot<R> {
             let mut all = static_.each_mut().map(|c| &mut c[..n]);
             self.held.process_at(&mut all[..io.len()], held);
         }
+        if self.place.is_parallel {
+            // its output is already what it adds
+            before = [[0.0; CHUNK]; 2];
+        }
         let mut delta = [[0.0; CHUNK]; 2];
         for (c, io) in io.iter().enumerate() {
             for i in 0..n {
@@ -581,7 +666,7 @@ impl<R: Realization> Slot<R> {
                 };
             }
         }
-        spread(&delta, io.len(), self.mode, outputs, tap);
+        spread(&delta, io.len(), self.place.mode, outputs, tap);
     }
 
     fn settle_dynamics(&mut self, scale: f64) {
@@ -603,11 +688,12 @@ impl<R: Realization> Slot<R> {
         }
     }
 
-    /// Brings the band to everything asked for. It is idle or already on the right channels.
+    /// Brings the band to everything asked for. It is idle or already in the right place.
     fn settle(&mut self, scale: f64) {
-        self.mode = self.wanted_mode;
-        let (spec, state) = (self.scaled(scale), self.state);
+        self.place = self.wanted;
+        let (spec, state, is_parallel) = (self.scaled(scale), self.state, self.place.is_parallel);
         self.each(|b| {
+            b.set_parallel(is_parallel);
             b.set_spec(spec);
             b.set_state(state);
         });

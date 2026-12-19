@@ -153,7 +153,7 @@ Tonal Alloy takes nothing from this interface. What it must do better, and how w
 | Channel routing | Port the order of processing, redesign the code | 2 |
 | Detector, transfer curve, follower | Direct port first, then selectable channel linking | 3 |
 | Relative and automatic threshold | Port, made independent of block size | 3 |
-| Parallel structure | Direct port | 3 |
+| Parallel structure | Direct port, with transitions of our own. Done | 3 |
 | Phase correction | Port the targets, redesign the engine | 4 |
 | Static gain compensation | Replace the fitted estimate by the real combined response | 5 |
 | Loudness matching | Port (gated, K-weighted) | 5 |
@@ -330,9 +330,9 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 700 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 701 host parameters with fixed identifiers, grouped by band, and versioned state.
 
-The filter structure is not a parameter yet. All bands run in direct form, the reference's default. The parameter comes when there are more structures to choose from, because adding choices later would move the automation of existing projects.
+All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
 - The editor: a tab per instance, the list of bands, ExactSlider for all continuous values, undo and redo, and the band operations of the brief except finding bands by frequency.
 
@@ -342,7 +342,7 @@ The filter structure is not a parameter yet. All bands run in direct form, the r
 
 Conveniences such as finding bands by frequency come when the features are complete.
 
-Still missing from Phase 2: finding bands by frequency, factory presets (among them one that ducks music under two panned voices, with the detector link on Maximum), the editor's button on macOS, the choice of the filter structure, and use in practice over some time.
+Still missing from Phase 2: finding bands by frequency, factory presets (among them one that ducks music under two panned voices, with the detector link on Maximum), the editor's button on macOS, and use in practice over some time.
 
 Phase 3 so far:
 
@@ -358,12 +358,20 @@ The cost, in nanoseconds per stereo frame on the machine named under Performance
 | The same with relative thresholds | 2,500 |
 | 24 dynamic bells that rest | 720 |
 | 24 dynamic bells at 48 dB per octave, all moving | 4,200 |
+| 24 dynamic bells in parallel form, moving or not | 830 |
 
-The gain of a moving band is designed anew for every sample. The part of the design that only depends on frequency and Q is kept, as described under [Moving gain](#moving-gain).
+The gain of a moving band is designed anew for every sample. The part of the design that only depends on frequency and Q is kept, as described under [Moving gain](#moving-gain). In parallel form the gain comes after the filter, so there is nothing to design.
 
 - Eight kinds of solo: the range of a band, its detector, and the deltas of a band or of the whole equalizer, each with, without or only of the dynamics. For the last two a copy of the bands runs along, held at their own gain. The reference has the first two.
 - The editor shows how far the dynamics move the gain, and says it on request.
 
 - Three ways to combine the channels of a detector: the sum of their powers as in the reference, the average movement, and the louder one.
 
-Still missing from Phase 3: the parallel form and the pass scale.
+- The parallel form of the reference. A band that goes from one form to the other fades out, moves and fades in again, as it does when it changes channels.
+
+Still missing from Phase 3: the pass scale.
+
+Next, in this order:
+
+1. Lookahead for the dynamics, asked for by a user. It delays the sound but not the detectors, and is the first thing here that has latency, so it brings what is needed to report latency to the host in both formats. 0 ms stays the default and has no latency.
+2. Phase 4: the phase as a setting, with minimum phase as the default. It uses the same reporting.

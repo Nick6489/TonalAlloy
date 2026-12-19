@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 use tonal_alloy_design::{
-    Cascade, Complex, DirectForm, FilterSpec, FilterType, Response, Slope, design,
+    Cascade, Complex, DirectForm, FilterSpec, FilterType, Response, Slope, design, design_parallel,
 };
 use tonal_alloy_dsp::{BAND_COUNT, BandState, ChannelMode, Equalizer, ParametricFilter, Smoothing};
 
@@ -106,6 +106,96 @@ fn every_channel_mode_hears_its_own_part() {
         let got = measure(&mut eq, a, b, w);
         near(got[0], want[0]);
         near(got[1], want[1]);
+    }
+}
+
+/// What a filter in parallel form adds to its input.
+fn added(of: &FilterSpec, w: f64) -> Complex {
+    let cascade: Cascade<DirectForm> = design_parallel(of, FS);
+    cascade.response(w) * (10f64.powf(of.gain_db / 20.0) - 1.0)
+}
+
+#[test]
+fn gentle_bands_add_up_in_parallel_form_and_the_others_follow() {
+    let shelf = |kind, hz, db| FilterSpec {
+        kind,
+        ..bell(hz, db)
+    };
+    let gentle = [
+        bell(400.0, 9.0),
+        FilterSpec {
+            slope: Slope::Db24,
+            ..bell(900.0, -12.0)
+        },
+        shelf(FilterType::LowShelf, 200.0, 6.0),
+        FilterSpec {
+            slope: Slope::Db6,
+            ..shelf(FilterType::HighShelf, 3000.0, -5.0)
+        },
+    ];
+    let others = [
+        FilterSpec {
+            slope: Slope::Db36,
+            ..bell(700.0, 8.0)
+        },
+        shelf(FilterType::HighPass, 300.0, 0.0),
+    ];
+    let mut eq = new();
+    eq.set_parallel(true);
+    // the band numbers must not decide
+    for (i, spec) in others.iter().chain(&gentle).enumerate() {
+        eq.set_band(i, *spec, BandState::On, ChannelMode::Stereo);
+    }
+    warm_up(&mut eq);
+    for hz in [100.0, 500.0, 800.0, 5000.0] {
+        let w = TAU * hz / FS;
+        let sum = gentle
+            .iter()
+            .fold(Complex::real(1.0), |h, s| h + added(s, w));
+        let want = others.iter().fold(sum, |h, s| h * response(s, w));
+        let [l, r] = measure(&mut eq, 1.0, 0.5, w);
+        near(l, want);
+        near(r, want * 0.5);
+        warm_up(&mut eq);
+    }
+}
+
+#[test]
+fn every_channel_mode_hears_its_own_part_in_parallel_form() {
+    let w = TAU * 1300.0 / FS;
+    // every band hears the input and not what the one before it made of it
+    let specs = [300.0, 1000.0, 1200.0, 1500.0, 4000.0].map(|hz| bell(hz, 9.0));
+    let [stereo, left, right, mid, side] = specs.map(|s| added(&s, w));
+    let mut eq = new();
+    eq.set_parallel(true);
+    for (i, (spec, mode)) in specs.into_iter().zip(ChannelMode::ALL).enumerate() {
+        eq.set_band(i, spec, BandState::On, mode);
+    }
+    warm_up(&mut eq);
+    let (a, b) = (0.8, -0.3);
+    let (m, s) = ((a + b) / 2.0, (a - b) / 2.0);
+    let one = Complex::real(1.0);
+    let [l, r] = measure(&mut eq, a, b, w);
+    near(l, (one + stereo + left) * a + mid * m + side * s);
+    near(r, (one + stereo + right) * b + mid * m - side * s);
+}
+
+#[test]
+fn bands_that_are_bypassed_or_flat_add_nothing_in_parallel_form() {
+    let input = [noise(1, 5000), noise(2, 5000)];
+    for (state, gain_db) in [
+        (BandState::Bypassed, 9.0),
+        (BandState::Off, 9.0),
+        (BandState::On, 0.0),
+    ] {
+        let mut eq = new();
+        eq.set_parallel(true);
+        eq.set_band(0, bell(300.0, gain_db), state, ChannelMode::Stereo);
+        eq.set_band(1, bell(700.0, gain_db), state, ChannelMode::Left);
+        warm_up(&mut eq);
+        let [mut l, mut r] = input.clone();
+        eq.process(&mut [&mut l, &mut r]);
+        assert_eq!([l, r], input, "{state:?}");
     }
 }
 
@@ -230,7 +320,7 @@ fn a_settled_equalizer_is_right_from_the_first_sample() {
 
 type Change = fn(&mut Eq);
 
-const CHANGES: [(&str, Change); 6] = [
+const CHANGES: [(&str, Change); 9] = [
     ("channel mode", |eq| {
         eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Side);
     }),
@@ -241,12 +331,25 @@ const CHANGES: [(&str, Change); 6] = [
     ("band off", |eq| {
         eq.set_band(0, bell(100.0, 12.0), BandState::Off, ChannelMode::Stereo);
     }),
+    ("parallel form", |eq| eq.set_parallel(true)),
+    ("series", |eq| eq.set_parallel(false)),
+    ("steeper", |eq| {
+        let steep = FilterSpec {
+            slope: Slope::Db48,
+            ..bell(100.0, 12.0)
+        };
+        eq.set_band(0, steep, BandState::On, ChannelMode::Stereo);
+    }),
 ];
 
 #[test]
 fn changes_do_not_click() {
-    for (name, change) in CHANGES {
+    for (is_parallel, (name, change)) in [false, true]
+        .into_iter()
+        .flat_map(|p| CHANGES.map(|c| (p, c)))
+    {
         let mut eq = new();
+        eq.set_parallel(is_parallel);
         eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Stereo);
         let mut l: Vec<f64> = (0..19_200)
             .map(|i| 0.5 * (TAU * 100.0 * f64::from(i) / FS).sin())
@@ -270,19 +373,20 @@ fn changes_do_not_click() {
             .chain(&r[9500..])
             .fold(1e-20f64, |m, v| m.max(v.abs()));
         let db = 20.0 * peak.log10();
-        println!("{name:14} {db:7.1} dBFS");
-        assert!(db < -80.0, "{name}: {db} dBFS");
+        println!("{name:14} {is_parallel:5} {db:7.1} dBFS");
+        assert!(db < -80.0, "{name}, parallel {is_parallel}: {db} dBFS");
     }
 }
 
 #[test]
 fn the_block_size_does_not_show() {
-    let render = |block: usize| {
+    let render = |block: usize, is_parallel: bool| {
         let mut eq = new();
+        eq.set_parallel(is_parallel);
         eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Stereo);
         eq.set_band(1, bell(3000.0, -6.0), BandState::On, ChannelMode::Mid);
-        let (mut l, mut r) = (noise(8, 12_000), noise(9, 12_000));
-        for (i, start) in (0..12_000).step_by(1500).enumerate() {
+        let (mut l, mut r) = (noise(8, 15_000), noise(9, 15_000));
+        for (i, start) in (0..15_000).step_by(1500).enumerate() {
             if let Some((_, change)) = CHANGES.get(i) {
                 change(&mut eq);
             }
@@ -293,8 +397,10 @@ fn the_block_size_does_not_show() {
         }
         [l, r].concat()
     };
-    let whole = render(1500);
-    for block in [1, 7, 64, 481] {
-        assert!(render(block) == whole, "block size {block}");
+    for is_parallel in [false, true] {
+        let whole = render(1500, is_parallel);
+        for block in [1, 7, 64, 481] {
+            assert!(render(block, is_parallel) == whole, "block size {block}");
+        }
     }
 }

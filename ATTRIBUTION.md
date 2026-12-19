@@ -11,10 +11,10 @@ Ported to Rust and modified in December 2026:
 | Tonal Alloy | Upstream, under `source/dsp/filter` |
 |---|---|
 | `crates/design/src/map.rs` | `iir_filter/coeff/ivantsov_common.hpp`, `ivantsov_profiles.hpp`, `ivantsov_design.hpp`, including the fitted constants |
-| `crates/design/src/cascade.rs` | `filter_design/filter_design.hpp`, `helpers.hpp`, `ideal_filter/coeff/ideal_coeff.cpp` |
+| `crates/design/src/cascade.rs` | `filter_design/filter_design.hpp`, `helpers.hpp`, `ideal_filter/coeff/ideal_coeff.cpp`, and the parallel form from `iir_filter/parallel/parallel.hpp` |
 | `crates/design/src/realize.rs` | `iir_filter/coeff/ivantsov_design.hpp`, `iir_filter/iir/iir_processor.hpp` |
 | `crates/dsp/src/filter.rs` | `iir_filter/iir/serial_iir.hpp`, in outline |
-| `crates/dsp/src/equalizer.rs` | The order of the channel groups, from `source/zlp/controller.cpp` |
+| `crates/dsp/src/equalizer.rs` | The order of the channel groups, and the parallel bands before them, from `source/zlp/controller.cpp` |
 | `crates/preset/src/lib.rs`, only the import | The preset format and parameter names, from `source/panel/preset_browser/preset_json.cpp` and `source/zlp/zlp_definitions.hpp` |
 | `crates/dsp/src/dynamics.rs` | The detector, its curve, the follower, the averages and the learned threshold, from `dynamic_filter/dynamic_side_handler.hpp`, `../compressor/follower/ps_follower.hpp`, `../histogram/histogram.hpp` and `source/zlp/controller.cpp`. Updates for every sample and all transitions are our own. |
 | `crates/dsp/src/solo.rs` | What a soloed band lets through, from `source/zlp/controller.cpp` |

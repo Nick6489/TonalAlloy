@@ -147,16 +147,6 @@ impl Setup {
         }
     }
 
-    /// Whether ZL Equalizer 2 in parallel form runs a band beside the others instead of after them.
-    fn has_parallel_band(&self) -> bool {
-        self.structure == 2
-            && self.bands.iter().any(|(_, b)| match b.kind {
-                0 => b.slope <= 2,
-                1 | 3 => b.slope <= 1,
-                _ => false,
-            })
-    }
-
     /// How long both need to come to rest, in seconds. ZL Equalizer 2 moves its output gain by a
     /// factor of 1 in half a second, so that +30 dB take 15 seconds.
     fn rest(&self) -> f64 {
@@ -463,6 +453,8 @@ fn translate(zl: &HashMap<String, f64>) -> Values {
     set(OUTPUT_GAIN, "total_output_gain".into());
     set(GAIN_SCALE, "total_gain_scale".into());
     set(INVERT, "total_phase_flip".into());
+    let structure = zl.get("total_filter_structure").copied();
+    ours.set(PARALLEL, f64::from(u8::from(structure == Some(2.0))));
     for b in 0..24 {
         for (field, id) in [
             (STATE, "filter_status"),
@@ -900,7 +892,8 @@ fn run() -> Result<usize> {
         ("random, mono", 100, 1, 0, false),
         ("random with gain scale", 100, 2, 0, true),
         ("ZL in state variable form", 60, 2, 1, false),
-        ("ZL in parallel, others only", 60, 2, 2, false),
+        ("parallel form, random", 150, 2, 2, false),
+        ("parallel form, random, mono", 60, 1, 2, false),
     ] {
         // each group has numbers of its own, so that it can run alone
         let seed = name.bytes().fold(7, |a, b| a * 31 + u64::from(b));
@@ -910,10 +903,7 @@ fn run() -> Result<usize> {
         }
         let mut group = Group::new(name);
         for _ in 0..count {
-            let mut setup = random.setup(channels, structure, is_scaled);
-            while setup.has_parallel_band() {
-                setup = random.setup(channels, structure, is_scaled);
-            }
+            let setup = random.setup(channels, structure, is_scaled);
             let outcome = both.compare(&setup, &mut random)?;
             if shrinks && outcome.exact > -120.0 && group.failures < 8 {
                 let least = both.shrink(&setup, -120.0)?;
@@ -991,11 +981,28 @@ fn run() -> Result<usize> {
     }
     failures += group.report();
 
-    for (name, count, channels, follows, has_rms, block) in [
-        ("dynamics, random", 150, 2, false, false, host::BLOCK),
-        ("dynamics, random, mono", 60, 1, false, false, host::BLOCK),
-        ("dynamics with RMS", 60, 2, false, true, host::BLOCK),
-        ("dynamics that learn", 60, 2, true, false, 1),
+    for (name, count, channels, follows, has_rms, block, structure) in [
+        ("dynamics, random", 150, 2, false, false, host::BLOCK, 0),
+        (
+            "dynamics, random, mono",
+            60,
+            1,
+            false,
+            false,
+            host::BLOCK,
+            0,
+        ),
+        ("dynamics with RMS", 60, 2, false, true, host::BLOCK, 0),
+        ("dynamics that learn", 60, 2, true, false, 1, 0),
+        (
+            "dynamics, parallel form",
+            100,
+            2,
+            false,
+            false,
+            host::BLOCK,
+            2,
+        ),
     ] {
         if only.is_some_and(|o| o != name) {
             continue;
@@ -1005,7 +1012,7 @@ fn run() -> Result<usize> {
         let mut group = Group::new(name);
         for _ in 0..count {
             let mut setup = random.dynamic_setup(channels, follows, has_rms);
-            setup.block = block;
+            (setup.block, setup.structure) = (block, structure);
             let outcome = both.compare(&setup, &mut random)?;
             if shrinks && outcome.exact > -100.0 && group.failures < 4 {
                 let least = both.shrink(&setup, -100.0)?;
@@ -1027,21 +1034,20 @@ fn run() -> Result<usize> {
     }
     failures += group.report();
 
-    println!("not the same yet, ZL in parallel form:");
-    for (kind, slope) in [(0, 1), (0, 2), (1, 0), (1, 1), (3, 0), (3, 1)] {
-        let band = Band {
-            kind,
-            slope,
-            ..plain
-        };
-        let mut setup = Setup::of(vec![(0, band)]);
-        setup.structure = 2;
-        let left = both.compare(&setup, &mut random)?.exact;
-        println!(
-            "  one {} at {} dB/oct: {left:.0} dB",
-            TYPES[kind], SLOPES[slope]
-        );
+    let mut group = Group::new("parallel form, each alone");
+    for kind in 0..11 {
+        for slope in 0..7 {
+            let band = Band {
+                kind,
+                slope,
+                ..plain
+            };
+            let mut setup = Setup::of(vec![(0, band)]);
+            setup.structure = 2;
+            group.add(&setup, &both.compare(&setup, &mut random)?);
+        }
     }
+    failures += group.report();
 
     let (around, after) = both.move_one(&mut random)?;
     println!("a band that moves: {around:.0} dB at the change, {after:.0} dB a second later");

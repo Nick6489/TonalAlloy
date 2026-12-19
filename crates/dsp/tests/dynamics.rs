@@ -45,7 +45,12 @@ const BELL: FilterSpec = FilterSpec {
 };
 
 fn equalizer(spec: FilterSpec, dynamics: Dynamics) -> Eq {
+    equalizer_in(false, spec, dynamics)
+}
+
+fn equalizer_in(is_parallel: bool, spec: FilterSpec, dynamics: Dynamics) -> Eq {
     let mut eq = Eq::new(FS, Smoothing::default());
+    eq.set_parallel(is_parallel);
     eq.set_band(0, spec, BandState::On, ChannelMode::Stereo);
     eq.set_dynamics(0, dynamics);
     eq.settle();
@@ -73,11 +78,14 @@ fn the_result_does_not_depend_on_the_block_size() {
                 rms_ms: 7.0,
                 ..dynamics()
             };
-            let whole = play(&mut equalizer(BELL, settings), &sound, 40_000);
-            assert_ne!(whole, sound);
-            for block in [1, 63, 480, 1024] {
-                let cut = play(&mut equalizer(BELL, settings), &sound, block);
-                assert!(cut == whole, "{block} {settings:?}");
+            for is_parallel in [false, true] {
+                let new = || equalizer_in(is_parallel, BELL, settings);
+                let whole = play(&mut new(), &sound, 40_000);
+                assert_ne!(whole, sound);
+                for block in [1, 63, 480, 1024] {
+                    let cut = play(&mut new(), &sound, block);
+                    assert!(cut == whole, "{block} {is_parallel} {settings:?}");
+                }
             }
         }
     }
@@ -86,15 +94,17 @@ fn the_result_does_not_depend_on_the_block_size() {
 #[test]
 fn bypassed_dynamics_are_a_static_band_to_the_last_bit() {
     let sound = noise(5, 20_000);
-    let with = |state| {
-        let settings = Dynamics {
-            state,
-            ..dynamics()
+    for is_parallel in [false, true] {
+        let with = |state| {
+            let settings = Dynamics {
+                state,
+                ..dynamics()
+            };
+            play(&mut equalizer_in(is_parallel, BELL, settings), &sound, 512)
         };
-        play(&mut equalizer(BELL, settings), &sound, 512)
-    };
-    assert!(with(DynamicsState::Bypassed) == with(DynamicsState::Off));
-    assert!(with(DynamicsState::On) != with(DynamicsState::Off));
+        assert!(with(DynamicsState::Bypassed) == with(DynamicsState::Off));
+        assert!(with(DynamicsState::On) != with(DynamicsState::Off));
+    }
 }
 
 #[test]
@@ -113,7 +123,7 @@ fn types_without_a_gain_stay_static() {
 }
 
 /// What is above 6 kHz when a sine of 100 Hz passes: clicks, since the sine has nothing there.
-fn click_db(change: impl Fn(&mut Eq)) -> f64 {
+fn click_db(is_parallel: bool, change: impl Fn(&mut Eq)) -> f64 {
     // settled on the loud sine, the gain itself hardly moves
     let settings = Dynamics {
         attack_ms: 200.0,
@@ -124,7 +134,7 @@ fn click_db(change: impl Fn(&mut Eq)) -> f64 {
         frequency_hz: 150.0,
         ..BELL
     };
-    let mut eq = equalizer(spec, settings);
+    let mut eq = equalizer_in(is_parallel, spec, settings);
     let sine: Vec<f64> = (0..144_000)
         .map(|i| 0.5 * (TAU * 100.0 * f64::from(i) / FS).sin())
         .collect();
@@ -147,6 +157,13 @@ fn click_db(change: impl Fn(&mut Eq)) -> f64 {
 
 #[test]
 fn nothing_clicks_while_the_gain_is_dynamic() {
+    for is_parallel in [false, true] {
+        check_clicks(is_parallel);
+    }
+}
+
+fn check_clicks(is_parallel: bool) {
+    let click_db = |change: &dyn Fn(&mut Eq)| click_db(is_parallel, change);
     let set = |spec: FilterSpec| {
         move |eq: &mut Eq| {
             eq.set_band(0, spec, BandState::On, ChannelMode::Stereo);
@@ -165,62 +182,65 @@ fn nothing_clicks_while_the_gain_is_dynamic() {
         change(&mut settings);
         move |eq: &mut Eq| eq.set_dynamics(0, settings)
     };
-    let level = click_db(|_| {});
+    let level = click_db(&|_| {});
     assert!(level < -110.0, "already without a change: {level:.0} dB");
     for (what, level) in [
         (
             "frequency",
-            click_db(set(FilterSpec {
+            click_db(&set(FilterSpec {
                 frequency_hz: 600.0,
                 ..near
             })),
         ),
         (
             "gain",
-            click_db(set(FilterSpec {
+            click_db(&set(FilterSpec {
                 gain_db: -6.0,
                 ..near
             })),
         ),
-        ("Q", click_db(set(FilterSpec { q: 6.0, ..near }))),
+        ("Q", click_db(&set(FilterSpec { q: 6.0, ..near }))),
         (
             "type",
-            click_db(set(FilterSpec {
+            click_db(&set(FilterSpec {
                 kind: FilterType::LowShelf,
                 ..near
             })),
         ),
         (
             "steep bell",
-            click_db(set(FilterSpec {
+            click_db(&set(FilterSpec {
                 slope: Slope::Db96,
                 ..near
             })),
         ),
         (
             "steep shelf",
-            click_db(set(FilterSpec {
+            click_db(&set(FilterSpec {
                 kind: FilterType::HighShelf,
                 slope: Slope::Db48,
                 ..near
             })),
         ),
-        ("target", click_db(dynamic(|d| d.target_db = 12.0))),
+        ("target", click_db(&dynamic(|d| d.target_db = 12.0))),
         (
             "bypass",
-            click_db(dynamic(|d| d.state = DynamicsState::Bypassed)),
+            click_db(&dynamic(|d| d.state = DynamicsState::Bypassed)),
         ),
-        ("off", click_db(dynamic(|d| d.state = DynamicsState::Off))),
+        ("off", click_db(&dynamic(|d| d.state = DynamicsState::Off))),
         (
             "threshold",
-            click_db(dynamic(|d| d.threshold = Threshold::Manual(0.0))),
+            click_db(&dynamic(|d| d.threshold = Threshold::Manual(0.0))),
         ),
         (
             "detector channels",
-            click_db(dynamic(|d| d.channels = ChannelMode::Side)),
+            click_db(&dynamic(|d| d.channels = ChannelMode::Side)),
         ),
     ] {
-        assert!(level < -80.0, "{what}: {level:.0} dB");
+        assert!(
+            level < -80.0,
+            "{what}, parallel {is_parallel}: {level:.0} dB"
+        );
     }
 }
 

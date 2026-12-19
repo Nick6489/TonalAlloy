@@ -31,6 +31,7 @@ A preset is a text file in [JSON](https://www.json.org), encoded in UTF-8, with 
 | Output Gain | -30 to 30, in dB |
 | Gain Scale | -100 to 200, in percent |
 | Invert Polarity | Off, On |
+| Parallel Form | Off, On. Tonal Alloy leaves it out when it is off, because the first versions do not know it. |
 | Bands | A list of the bands in use, in any order |
 
 Each band:
@@ -75,7 +76,7 @@ Each band:
 
 ## Presets of ZL Equalizer 2
 
-ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The settings of each band and its dynamics mean the same in both, and so do the output gain, gain scale and polarity. The external sidechain is one switch there, and becomes the detector source of every dynamic band.
+ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The settings of each band and its dynamics mean the same in both, and so do the output gain, gain scale, polarity and parallel form. The external sidechain is one switch there, and becomes the detector source of every dynamic band.
 
 These have no equivalent yet. The import reports them where they change the sound:
 
@@ -85,7 +86,6 @@ These have no equivalent yet. The import reports them where they change the soun
 | Matched, mixed and zero phase | Minimum phase |
 | Static gain and auto gain compensation | No compensation |
 | Output of only left, right, mid or side | Everything |
-| Parallel form, with bells up to 24 dB per octave or shelves up to 12 | All bands one after the other |
 
 The other settings are not taken over, and not reported: the analyzer, the window, the bypass, and the dynamics settings of bands that are not dynamic.
 
