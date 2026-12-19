@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The window: the tabs and the menus.
 
-use crate::model::{Band, Instance};
+use crate::model::{self, Band, Instance};
 use crate::net::Event;
 use crate::page::{Command, Page};
 use crate::speech::say;
@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tonal_alloy_curve::{self as curve, Fit, Source};
 use tonal_alloy_preset as preset;
 use wx_utils::{AboutBoxBuilder, show_error, show_info, window_geometry};
 use wxdragon::prelude::*;
@@ -137,8 +138,8 @@ fn menus() -> MenuBar {
     let file = Menu::builder()
         .append_item(
             ID_IMPORT,
-            "&Import Preset...\tCtrl+O",
-            "Replace all bands and the output settings of this track by those in a file",
+            "&Import Preset or Curve...\tCtrl+O",
+            "Load a preset, or add bands for a correction curve of Tone Trace",
         )
         .append_item(
             ID_EXPORT,
@@ -192,6 +193,26 @@ pub fn cannot_listen() {
             "Tonal Alloy",
         );
     });
+}
+
+fn bands(count: usize) -> String {
+    match count {
+        1 => "1 band".into(),
+        n => format!("{n} bands"),
+    }
+}
+
+fn describe_fit(fit: &Fit) -> String {
+    // three digits say where well enough
+    let digits = 10f64.powf(fit.largest_at_hz.log10().floor() - 2.0);
+    let at = (fit.largest_at_hz / digits).round() * digits;
+    format!(
+        "{}: usually within {:.1} dB, at most {:.1} dB off at {}",
+        bands(fit.bands.len()),
+        fit.typical_db.max(0.1),
+        fit.largest_db.max(0.1),
+        model::frequency(at)
+    )
 }
 
 /// What a preset is called: its file without folder and extension.
@@ -253,8 +274,9 @@ impl App {
         } else {
             dialog
                 .with_wildcard(&format!(
-                    "All presets (*.{0};*.json)|*.{0};*.json|{ours}|ZL Equalizer 2 presets \
-                     (*.json)|*.json",
+                    "Presets and curves (*.{0};*.json;*.wav;*.ttm)|*.{0};*.json;*.wav;*.ttm|{ours}|\
+                     ZL Equalizer 2 presets (*.json)|*.json|\
+                     Tone Trace curves (*.wav;*.ttm)|*.wav;*.ttm|All files (*.*)|*.*",
                     preset::EXTENSION
                 ))
                 .with_style(FileDialogStyle::Open | FileDialogStyle::FileMustExist)
@@ -263,6 +285,11 @@ impl App {
         let path = (dialog.show_modal() == ID_OK).then(|| dialog.get_path());
         dialog.destroy();
         let path = path.flatten()?;
+        self.is_there(page, title).then(|| path.into())
+    }
+
+    /// Whether the track still exists, after a dialog was open. Tells the user if not.
+    fn is_there(&self, page: &Page, title: &str) -> bool {
         let is_there = self.pages.borrow().iter().any(|t| t.page.id() == page.id());
         if !is_there {
             show_error(
@@ -270,30 +297,29 @@ impl App {
                 "The track is no longer there, so nothing was done.",
                 title,
             );
-            return None;
         }
-        Some(path.into())
+        is_there
     }
 
     fn import(&self) {
-        let title = "Import Preset";
+        let title = "Import Preset or Curve";
         let Some(page) = self.current() else {
-            return say("There is no track to import a preset into");
+            return say("There is no track to import into");
         };
         let Some(path) = self.choose_file(&page, title, false) else {
             return;
         };
+        let kind = path.extension().unwrap_or_default().to_ascii_lowercase();
+        if ["wav", "ttm", "tts", "csv"].iter().any(|k| kind == *k) {
+            return self.import_curve(&page, &path, title);
+        }
         let preset = match preset::load(&path) {
             Ok(preset) => preset,
             Err(problem) => return show_error(&self.frame, problem, title),
         };
         let name = name_of(&path);
         page.import(&name, &preset.changes);
-        let bands = match preset.bands {
-            1 => "1 band".into(),
-            n => format!("{n} bands"),
-        };
-        let done = format!("Imported {name}, {bands}");
+        let done = format!("Imported {name}, {}", bands(preset.bands));
         if preset.notes.is_empty() {
             self.say_later(done);
         } else {
@@ -304,6 +330,54 @@ impl App {
                 title,
             );
         }
+    }
+
+    /// Turns a correction curve into bands beside those that are there.
+    fn import_curve(&self, page: &Page, path: &Path, title: &str) {
+        let found = match curve::load(path) {
+            Ok(found) => found,
+            Err(problem) => return show_error(&self.frame, problem, title),
+        };
+        let free = page.free_bands();
+        if free == 0 {
+            let text = "All 24 bands are in use. Delete some to make room for the curve.";
+            return show_error(&self.frame, text, title);
+        }
+        let name = name_of(path);
+        let fits = curve::choices(curve::fits(&found, free));
+        if fits.is_empty() {
+            let text = format!("{name} is flat, so it needs no bands.");
+            return show_info(&self.frame, text, title);
+        }
+        let mut message = format!("How many bands for {name}? Your other bands stay as they are.");
+        if found.source == Source::Model {
+            message += "\n\nThis file has no Correction Strength and no changes made by hand. To get \
+                        exactly what you hear in Tone Trace, export its impulse response.";
+        }
+        let Some(fit) = self.choose_fit(&fits, &message) else {
+            return;
+        };
+        if !self.is_there(page, title) {
+            return;
+        }
+        page.add_bands(&format!("Import curve {name}"), &fit.bands);
+        let count = bands(fit.bands.len());
+        self.say_later(format!("Imported {name} as {count}"));
+    }
+
+    fn choose_fit<'a>(&self, fits: &'a [Fit], message: &str) -> Option<&'a Fit> {
+        let lines: Vec<_> = fits.iter().map(describe_fit).collect();
+        let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+        let dialog =
+            SingleChoiceDialog::builder(&self.frame, message, "Number of Bands", &lines).build();
+        // closer than this is rarely worth more bands
+        let is_close = |f: &Fit| f.largest_db <= 1.05 && f.typical_db <= 0.35;
+        let usual = fits.iter().position(is_close);
+        dialog.set_selection(usual.unwrap_or(fits.len() - 1) as i32);
+        let is_chosen = dialog.show_modal() == ID_OK;
+        let choice = usize::try_from(dialog.get_selection()).ok();
+        dialog.destroy();
+        fits.get(choice.filter(|_| is_chosen)?)
     }
 
     fn export(&self) {

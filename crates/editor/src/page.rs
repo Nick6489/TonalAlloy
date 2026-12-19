@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
+use tonal_alloy_design::FilterSpec;
 use tonal_alloy_preset as preset;
 use tonal_alloy_protocol::params::{
     BYPASS, CHANNELS, FREQUENCY, GAIN, GAIN_SCALE, INVERT, OUTPUT_GAIN, Q, Range, SLOPE, STATE,
@@ -494,6 +495,27 @@ impl Page {
     /// What to call a preset of this track.
     pub fn file_name(&self) -> String {
         preset::file_name(&self.model.borrow().track.name)
+    }
+
+    /// How many bands are not in use.
+    pub fn free_bands(&self) -> usize {
+        self.model.borrow().free_bands().len()
+    }
+
+    /// Adds bands beside those that are there, as one change with undo, and goes to the first.
+    /// Those for which there is no room are left out.
+    pub fn add_bands(&self, what: &str, filters: &[FilterSpec]) {
+        let free = self.model.borrow().free_bands();
+        let Some(&first) = free.first() else { return };
+        let to: Vec<_> = free
+            .iter()
+            .zip(filters)
+            .flat_map(|(place, filter)| set_band(*place, model::band_of(filter)))
+            .collect();
+        self.change(what, &to);
+        self.list.select(Some(&(self.set.get(), first)));
+        self.show_band(false);
+        self.focus();
     }
 
     /// Replaces everything by a preset, as one change with undo.

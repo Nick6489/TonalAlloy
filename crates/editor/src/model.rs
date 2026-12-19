@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the editor knows and can do, without any window.
 
+use tonal_alloy_design::{FilterSpec, FilterType, Slope};
 use tonal_alloy_protocol::Track;
 use tonal_alloy_protocol::params::{
     CHANNELS, COUNT, FREQUENCY, GAIN, Q, SLOPE, STATE, TYPE, index_of, of_band, param,
@@ -117,9 +118,14 @@ impl Instance {
         (0..BANDS).filter(|b| self.band(*b)[STATE] != OFF).collect()
     }
 
+    /// The bands that are not in use, in order.
+    pub fn free_bands(&self) -> Vec<usize> {
+        (0..BANDS).filter(|b| self.band(*b)[STATE] == OFF).collect()
+    }
+
     /// The first band that is not in use.
     pub fn free_band(&self) -> Option<usize> {
-        (0..BANDS).find(|b| self.band(*b)[STATE] == OFF)
+        self.free_bands().first().copied()
     }
 
     /// Describes a band in one line: what matters, and nothing that does not.
@@ -208,6 +214,18 @@ impl Instance {
 /// The changes that make `band` equal to `to`.
 pub fn set_band(band: usize, to: Band) -> Vec<(usize, f64)> {
     (0..FIELDS).map(|f| (of_band(band, f), to[f])).collect()
+}
+
+/// A band made of a filter.
+pub fn band_of(filter: &FilterSpec) -> Band {
+    let place = |found: Option<usize>| found.map_or(0.0, |i| i as f64);
+    let mut band = new_band();
+    band[TYPE] = place(FilterType::ALL.iter().position(|k| *k == filter.kind));
+    band[SLOPE] = place(Slope::ALL.iter().position(|s| *s == filter.slope));
+    band[FREQUENCY] = filter.frequency_hz;
+    band[GAIN] = filter.gain_db;
+    band[Q] = filter.q;
+    band
 }
 
 /// A band as it starts, switched off.
@@ -391,6 +409,26 @@ mod tests {
             i.change("", &set_band(band, new_band()));
         }
         assert_eq!(i.free_band(), None);
+    }
+
+    #[test]
+    fn filters_become_bands() {
+        let mut i = Instance::new(1);
+        for (kind, text) in [
+            (FilterType::Peak, "1: Bell, 250 Hz, -2 dB, Q 3"),
+            (FilterType::HighShelf, "1: High Shelf, 250 Hz, -2 dB, Q 3"),
+            (FilterType::FlatGain, "1: Flat Gain, -2 dB"),
+        ] {
+            let filter = FilterSpec {
+                kind,
+                frequency_hz: 250.0,
+                gain_db: -2.0,
+                q: 3.0,
+                ..FilterSpec::default()
+            };
+            i.change("", &set_band(0, band_of(&filter)));
+            assert_eq!(i.describe(0), text);
+        }
     }
 
     #[test]

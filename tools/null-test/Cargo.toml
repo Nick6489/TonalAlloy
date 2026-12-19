@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+tonal-alloy-curve = { path = "../../crates/curve" }
+tonal-alloy-design.workspace = true
 tonal-alloy-preset = { path = "../../crates/preset" }
 tonal-alloy-protocol = { path = "../../crates/protocol" }
 libloading = "0.8"

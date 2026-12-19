@@ -33,7 +33,7 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy a band, paste it as a new one, also in another tab |
 | Ctrl+S | Export everything as a preset file |
-| Ctrl+O | Import a preset file |
+| Ctrl+O | Import a preset file or a curve of Tone Trace |
 | Ctrl+Tab | Next track |
 
 Soloing a bell lets you hear its range. For a shelf, high pass or low pass it is the side that the band changes, and for a left, right, mid or side band only that part. One band at a time can be soloed. A solo is not saved with the project, and ends when you press F6 again, delete the band or close the editor.
@@ -53,7 +53,7 @@ A preset file holds all bands and the output settings, and one Ctrl+Z takes an i
 
 Everything is also in the menus, and the bands have a context menu.
 
-To match the sound of one recording to another, use [Tone Trace](https://github.com/dgl1984/ToneTrace/), a match EQ made for screen readers, too. Tonal Alloy has no match EQ of its own.
+To match the sound of one recording to another, use [Tone Trace](https://github.com/dgl1984/ToneTrace/), a match EQ made for screen readers, too. Tonal Alloy has no match EQ of its own, but Ctrl+O turns a [curve of Tone Trace](docs/tone-trace.md) into bands.
 
 [What matches ZL Equalizer 2](docs/zl-parity.md) lists what was compared and what differs. The [development plan](docs/development-plan.md) explains how it works, what was measured and what comes next.
 

@@ -12,6 +12,8 @@ name = "tonal-alloy-editor"
 path = "src/main.rs"
 
 [dependencies]
+tonal-alloy-curve = { path = "../curve" }
+tonal-alloy-design.workspace = true
 tonal-alloy-preset = { path = "../preset" }
 tonal-alloy-protocol = { path = "../protocol" }
 doorbell = "0.1.2"

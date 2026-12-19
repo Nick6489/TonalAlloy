@@ -22,11 +22,16 @@ The files in `crates/design/tests/golden` and `crates/dsp/tests/golden`, and `cr
 
 No upstream branding, logo or graphics are used. Tonal Alloy is not affiliated with or endorsed by ZL Audio.
 
+## Files of Tone Trace
+
+[Tone Trace](https://github.com/dgl1984/ToneTrace/) is by Lanes Audio, under the Apache License 2.0 with the Commons Clause. Tonal Alloy reads its files and contains none of its code. `crates/curve/tests/files` holds two files it wrote from recordings of our own.
+
 ## Original
 
 - One factored design shared by all structures, instead of one design path per structure.
 - Parameter movement in `crates/dsp/src/smooth.rs`, and recovery from invalid input.
 - Crossfaded type, slope and bypass changes in `crates/dsp/src/band.rs`.
+- Reading correction curves and finding bands for them, in `crates/curve`.
 - All tests, examples and the harness program.
 
 ## Research

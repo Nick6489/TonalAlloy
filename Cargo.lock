@@ -1388,6 +1388,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
+name = "tonal-alloy-curve"
+version = "0.1.0"
+dependencies = [
+ "tonal-alloy-design",
+]
+
+[[package]]
 name = "tonal-alloy-design"
 version = "0.1.0"
 
@@ -1407,6 +1414,8 @@ dependencies = [
  "exact-slider",
  "prismer",
  "quiet-list",
+ "tonal-alloy-curve",
+ "tonal-alloy-design",
  "tonal-alloy-preset",
  "tonal-alloy-protocol",
  "wx-utils",
@@ -1419,6 +1428,8 @@ version = "0.1.0"
 dependencies = [
  "libloading",
  "serde_json",
+ "tonal-alloy-curve",
+ "tonal-alloy-design",
  "tonal-alloy-preset",
  "tonal-alloy-protocol",
  "vst3",

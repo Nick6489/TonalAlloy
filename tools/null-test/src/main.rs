@@ -7,7 +7,10 @@
 //!
 //! `--only <group>` runs one group of random setups, `--shrink` finds the fewest bands that still
 //! differ, and `--preset <file>` writes a preset as ZL Equalizer 2 saves it.
+//!
+//! `null-test - <Tonal Alloy.vst3> --curves <folder>` compares with curves of Tone Trace instead.
 
+mod curves;
 mod host;
 
 use host::{Module, Plugin, Result};
@@ -530,6 +533,9 @@ fn run() -> Result<usize> {
         return Err("usage: null-test <ZL Equalizer 2.vst3> <Tonal Alloy.vst3> [options]".into());
     };
     host::prepare();
+    if let Some(folder) = option("--curves") {
+        return curves::run(&Module::open(Path::new(ours))?, Path::new(folder));
+    }
     let both = Both {
         zl: Module::open(Path::new(zl))?,
         ours: Module::open(Path::new(ours))?,

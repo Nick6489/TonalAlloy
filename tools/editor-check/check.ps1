@@ -360,7 +360,7 @@ public static class Check {
                 PostMessage(handle, 0x111, (IntPtr)6106, IntPtr.Zero); // Delete
                 Until("one band less", () => Rows(root).Count == 1 ? "" : null);
                 PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero); // Import Preset
-                ChooseFile(editor.Id, "Import Preset", file);
+                ChooseFile(editor.Id, "Import Preset or Curve", file);
                 Until("the bands are back", () => string.Join("|", Rows(root)) == before ? "" : null);
                 Until("the list has the focus", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
                 Expect("a preset is imported", true, log, ref failures);
@@ -371,8 +371,8 @@ public static class Check {
                     settings += (settings == "" ? "" : ",") + "{\"type\":\"PARAM\",\"properties\":{\"id\":\"" + x.Split(':')[0] + "\",\"value\":" + x.Split(':')[1] + "},\"children\":[]}";
                 System.IO.File.WriteAllText(zl, "{\"format\":\"ZLEqualizerPreset\",\"version\":1,\"state\":{\"type\":\"ParaState\",\"properties\":{},\"children\":[{\"type\":\"Para\",\"properties\":{},\"children\":[" + settings + "]}]}}");
                 PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero);
-                ChooseFile(editor.Id, "Import Preset", zl);
-                var told = Message(editor.Id, "Import Preset");
+                ChooseFile(editor.Id, "Import Preset or Curve", zl);
+                var told = Message(editor.Id, "Import Preset or Curve");
                 Expect("a preset of ZL Equalizer 2: " + told.Replace('\n', ' '), told.Contains("Band 1 is dynamic"), log, ref failures);
                 // the row with the focus, which the list otherwise leaves as it was read
                 Until("the focused row is new", () => string.Join("|", Rows(root)) == "1: Bell, 440 Hz, 3 dB, Q 1" ? "" : null);
@@ -381,10 +381,27 @@ public static class Check {
                 Until("the plugin follows", () => said("Drums: Band 2 State = On") ? "" : null);
                 Expect("the focused row is read anew, and one undo takes the preset back", true, log, ref failures);
 
+                var curve = System.IO.Path.GetFullPath("crates/curve/tests/files/voice-48000.wav");
+                PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero);
+                ChooseFile(editor.Id, "Import Preset or Curve", curve);
+                var ask = IntPtr.Zero;
+                Until("the number of bands", () => (ask = Window(editor.Id, "Number of Bands")) != IntPtr.Zero ? "" : null);
+                var offered = Until("the choices", () => { var r = Rows(AutomationElement.FromHandle(ask)); return r.Count > 0 ? r : null; });
+                Expect("a curve offers: " + string.Join(" | ", offered), offered.Count >= 5 && offered.Exists(x => x.StartsWith("8 bands: ")), log, ref failures);
+                Expect("the list of choices has the focus", Class(Focus(ask)) == "ListBox", log, ref failures);
+                Key(Focus(ask), 13, false); // Enter
+                Until("eight more bands", () => Rows(root).Count == 10 ? "" : null);
+                Until("the list has the focus", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+                Expect("a curve becomes bands: " + string.Join(" | ", Rows(root)), string.Join("|", Rows(root)).StartsWith(before), log, ref failures);
+                PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+                Until("the curve is undone", () => string.Join("|", Rows(root)) == before ? "" : null);
+                // where the rest of the check expects to be
+                PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Previous Band
+
                 System.IO.File.WriteAllText(zl, "no preset");
                 PostMessage(handle, 0x111, (IntPtr)6002, IntPtr.Zero);
-                ChooseFile(editor.Id, "Import Preset", zl);
-                told = Message(editor.Id, "Import Preset");
+                ChooseFile(editor.Id, "Import Preset or Curve", zl);
+                told = Message(editor.Id, "Import Preset or Curve");
                 Expect("a damaged file: " + told, told.Contains("damaged") && string.Join("|", Rows(root)) == before, log, ref failures);
             } finally { System.IO.Directory.Delete(folder, true); }
 

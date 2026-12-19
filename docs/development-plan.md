@@ -158,7 +158,7 @@ Tonal Alloy takes nothing from this interface. What it must do better, and how w
 | Static gain compensation | Replace the fitted estimate by the real combined response | 5 |
 | Loudness matching | Port (gated, K-weighted) | 5 |
 | Adaptive gain | Redesign: loudness-based, adjustable time, no clipper | 5 |
-| EQ matching | Not built. Users are sent to [Tone Trace](https://github.com/dgl1984/ToneTrace/), whose curves Tonal Alloy will import as bands | 5 |
+| EQ matching | Not built. Users are sent to [Tone Trace](https://github.com/dgl1984/ToneTrace/), whose [curves Tonal Alloy imports as bands](tone-trace.md). Done | 2 |
 | JUCE, GUI, SIMD layer | Not used | none |
 
 ### Practical improvements
@@ -251,7 +251,8 @@ Two findings worth keeping:
 | `crates/protocol` | Parameter list, state, and the connection between plugin and editor | Phase 2, working |
 | `crates/plugin` | CLAP and VST3 shell, launch button, link to the editor | Phase 2, working |
 | `crates/editor` | wxDragon application | Phase 2, working |
-| `crates/analysis` | Spectrum, loudness, fitting bands to an imported curve | Phase 5 |
+| `crates/curve` | Reads the curves of Tone Trace and finds bands for them | Phase 2, done |
+| `crates/analysis` | Spectrum, loudness | Phase 5 |
 | `tools/reference-harness` | Runs the upstream code | Phase 1, done |
 
 Crates are created when they have something in them. Parameter identifiers will be fixed numbers, `band · 64 + field`, written out in the source and covered by a test, so that no refactoring can move them.
@@ -318,5 +319,9 @@ The filter structure is not a parameter yet. All bands run in direct form, the r
 - The editor: a tab per instance, the list of bands, ExactSlider for all continuous values, undo and redo, and the band operations of the brief except finding bands by frequency.
 
 - Presets as files in a [documented format](preset-format.md), and import of presets of ZL Equalizer 2 with a report of what has no equivalent.
+
+- Import of the [curves of Tone Trace](tone-trace.md) as bands.
+
+Next are the dynamics of Phase 3. Conveniences such as finding bands by frequency come when the features are complete.
 
 Still missing from Phase 2: finding bands by frequency, factory presets, the editor's button on macOS, the choice of the filter structure, and use in practice over some time.
