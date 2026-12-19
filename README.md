@@ -48,6 +48,16 @@ Press "Edit in Tonal Alloy" in the plugin's window. The bands are in a list, and
 | Ctrl+O | Import a preset file or a curve of Tone Trace |
 | Ctrl+Tab | Next track |
 
+### Strength of low and high passes
+
+A low or high pass has one more slider, Strength, right after Slope. It multiplies the dB of the curve: at 50 %, a high pass of 24 dB per octave takes away half as many dB everywhere, so its slope is 12 dB per octave and its corner is at -1.5 dB. This gives slopes that no ordinary filter has, such as 3 dB per octave, and a gentler corner than another slope would. At 100 %, where it starts, the filter is the ordinary one.
+
+The resonance that a Q above 0.71 makes at the corner is not part of this. It stays as high as it is, also at 0 %. A filter at part of its strength needs 3 to 7 times as much processing, which is still less than 0.5 % of one core for each.
+
+### Output channels
+
+The Output channels box, after Parallel form, lets only a part of a stereo track through: left, right, mid or side. Left and right are heard on their own side, and the other one is silent. Mid is heard on both sides, and so is side, with opposite polarity. It comes after the bands and the output gain, and applies to a solo or delta, too. The bypass of the equalizer lets everything through. On a mono track it does nothing.
+
 ### Solo and delta
 
 F6 lets you hear something else instead of the equalizer. The same key again ends it, and another one switches over.

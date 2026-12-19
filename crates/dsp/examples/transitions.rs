@@ -63,6 +63,7 @@ fn main() {
         frequency_hz,
         gain_db,
         q,
+        strength: 1.0,
     };
     use FilterType::{LowShelf, Peak};
     use Slope::{Db12, Db24};

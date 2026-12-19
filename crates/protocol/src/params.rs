@@ -39,7 +39,7 @@ const fn field(name: &'static str, unit: &'static str, range: Range, default: f6
 const OFF_ON: Range = Range::Choice(&["Off", "On"]);
 
 /// The position in this list is the identifier. Only ever add at the end.
-static GLOBAL: [Field; 10] = [
+static GLOBAL: [Field; 11] = [
     field("Bypass", "", OFF_ON, 0.0),
     field("Output Gain", "dB", Range::Linear(-30.0, 30.0), 0.0),
     field("Gain Scale", "%", Range::Linear(-100.0, 200.0), 100.0),
@@ -55,6 +55,7 @@ static GLOBAL: [Field; 10] = [
     ),
     field("Linear Phase Dynamics", "", OFF_ON, 0.0),
     field("Loudness Compensation", "", OFF_ON, 0.0),
+    field("Output Channels", "", CHANNEL_MODES, 0.0),
 ];
 pub const BYPASS: usize = 0;
 pub const OUTPUT_GAIN: usize = 1;
@@ -66,9 +67,10 @@ pub const PHASE: usize = 6;
 pub const RESOLUTION: usize = 7;
 pub const LINEAR_DYNAMICS: usize = 8;
 pub const COMPENSATION: usize = 9;
+pub const OUTPUT_CHANNELS: usize = 10;
 
 /// How many parameters a band has.
-pub const FIELDS: usize = 32;
+pub const FIELDS: usize = 33;
 
 const SLOPES: Range = Range::Choice(&[
     "6 dB/oct",
@@ -183,6 +185,7 @@ static BAND: [Field; FIELDS] = [
     field("Spectral Dynamics", "", OFF_ON, 0.0),
     field("Spectral Threshold", "dB", Range::Linear(0.0, 24.0), 4.0),
     field("Spectral Width", "oct", Range::Log(0.05, 1.0), 0.2),
+    field("Strength", "%", Range::Linear(0.0, 100.0), 100.0),
 ];
 pub const STATE: usize = 0;
 pub const TYPE: usize = 1;
@@ -216,6 +219,8 @@ pub const DETECTOR_LINK: usize = 28;
 pub const SPECTRAL: usize = 29;
 pub const SPECTRAL_THRESHOLD: usize = 30;
 pub const SPECTRAL_WIDTH: usize = 31;
+/// Of a low or high pass.
+pub const STRENGTH: usize = 32;
 
 /// How many parameters there are.
 pub const COUNT: usize = GLOBAL.len() + BAND_COUNT * BAND.len();
@@ -531,6 +536,7 @@ mod tests {
             (7, "Linear Phase Resolution", "Low", "Very High"),
             (8, "Linear Phase Dynamics", "Off", "On"),
             (9, "Loudness Compensation", "Off", "On"),
+            (10, "Output Channels", "Stereo", "Side"),
             (64, "Band 1 State", "Off", "On"),
             (65, "Band 1 Type", "Bell", "Flat Gain"),
             (66, "Band 1 Slope", "6 dB/oct", "96 dB/oct"),
@@ -563,11 +569,12 @@ mod tests {
             (93, "Band 1 Spectral Dynamics", "Off", "On"),
             (94, "Band 1 Spectral Threshold", "0.00", "24.00"),
             (95, "Band 1 Spectral Width", "0.050", "1.000"),
+            (96, "Band 1 Strength", "0.0", "100.0"),
         ]
         .map(|(id, a, b, c)| (id, a.to_string(), b.to_string(), c.to_string()));
         assert_eq!(described, expected);
-        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 31);
-        assert_eq!(param(COUNT - 1).name(), "Band 24 Spectral Width");
+        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 32);
+        assert_eq!(param(COUNT - 1).name(), "Band 24 Strength");
     }
 
     #[test]
@@ -575,7 +582,7 @@ mod tests {
         for i in 0..COUNT {
             assert_eq!(index_of(param(i).id()), Some(i));
         }
-        for id in [10, 63, 64 + 32, 25 * 64, u32::MAX] {
+        for id in [11, 63, 64 + 33, 25 * 64, u32::MAX] {
             assert_eq!(index_of(id), None);
         }
     }

@@ -38,6 +38,7 @@ fn spec(kind: FilterType, slope: Slope, frequency_hz: f64, gain_db: f64, q: f64)
         frequency_hz,
         gain_db,
         q,
+        ..FilterSpec::default()
     }
 }
 
@@ -168,7 +169,12 @@ fn changes_do_not_click() {
             FRAC_1_SQRT_2,
         );
         type Change<R> = fn(&mut Band<R>);
-        let cases: [(&str, FilterSpec, Change<R>); 7] = [
+        let pass = spec(FilterType::HighPass, Slope::Db48, 150.0, 0.0, FRAC_1_SQRT_2);
+        let half = FilterSpec {
+            strength: 0.5,
+            ..pass
+        };
+        let cases: [(&str, FilterSpec, Change<R>); 11] = [
             ("type", peak, |b| {
                 b.set_spec(spec(FilterType::LowShelf, Slope::Db12, 100.0, 12.0, 1.0));
             }),
@@ -208,6 +214,30 @@ fn changes_do_not_click() {
                     b.set_spec(FilterSpec { q: 8.0, ..b.spec() });
                 },
             ),
+            ("strength", half, |b| {
+                b.set_spec(FilterSpec {
+                    strength: 0.2,
+                    ..b.spec()
+                });
+            }),
+            ("to partial", pass, |b| {
+                b.set_spec(FilterSpec {
+                    strength: 0.9,
+                    ..b.spec()
+                });
+            }),
+            ("to full", half, |b| {
+                b.set_spec(FilterSpec {
+                    strength: 1.0,
+                    ..b.spec()
+                });
+            }),
+            ("partial f", half, |b| {
+                b.set_spec(FilterSpec {
+                    frequency_hz: 60.0,
+                    ..b.spec()
+                });
+            }),
             ("bypass", peak, |b| b.set_state(BandState::Bypassed)),
             ("off", peak, |b| b.set_state(BandState::Off)),
         ];
@@ -276,6 +306,8 @@ fn rapid_automation_stays_bounded() {
                 if noise.next() > 0.9 {
                     s.slope = Slope::Db48;
                 }
+                // full strength now and then
+                s.strength = noise.between(0.0, 1.3).min(1.0);
                 band.set_spec(s);
                 let mut x = noise.block(16);
                 band.process(&mut [&mut x]);

@@ -5,7 +5,7 @@ use crate::app::id_of_command;
 use crate::model::{
     self, ATTACK_STEPS, BYPASSED, Band, FREQUENCY_STEPS, GAIN_STEPS, Instance, OFF, ON, Q_STEPS,
     RELEASE_STEPS, RMS_STEPS, SCALE_STEPS, Steps, Values, WIDTH_STEPS, real_slope, set_band, uses,
-    uses_dynamic,
+    uses_dynamic, uses_hidden,
 };
 use crate::speech::say;
 use exact_slider::{ExactSlider, Mapping};
@@ -222,7 +222,7 @@ pub struct Page {
     sliders: Vec<(usize, ExactSlider)>,
     /// The labels of the choices that are not always shown.
     labels: Vec<(usize, StaticText)>,
-    /// Which settings of the dynamics are shown.
+    /// Which of the settings that are not always shown are.
     shown: RefCell<Vec<usize>>,
     bypass: CheckBox,
     solo: Choice,
@@ -231,8 +231,9 @@ pub struct Page {
     /// Settings of the whole equalizer, by index.
     output: [(usize, ExactSlider); 3],
     switches: [(usize, CheckBox); 5],
-    /// The phase, and its resolution, which is only shown for linear phase, as is the last switch.
-    phase: [(usize, StaticText, Choice); 2],
+    /// The phase, its resolution, which is only shown for linear phase, as is the last switch, and
+    /// the channels that are let through.
+    phase: [(usize, StaticText, Choice); 3],
     /// Which of the settings A and B is heard.
     setting: Choice,
     /// How much gain the compensation adds, for the eye.
@@ -331,7 +332,7 @@ fn look_of(field: usize) -> Look {
         RELEASE => (0.01, 2, RELEASE_STEPS),
         RMS_LENGTH => (0.01, 2, RMS_STEPS),
         SPECTRAL_WIDTH => (0.001, 3, WIDTH_STEPS),
-        KNEE_SCALE | SMOOTHNESS | RMS_MIX => (0.01, 2, SCALE_STEPS),
+        KNEE_SCALE | SMOOTHNESS | RMS_MIX | STRENGTH => (0.01, 2, SCALE_STEPS),
         _ => (0.01, 2, GAIN_STEPS),
     };
     let detent = matches!(field, TARGET_GAIN | THRESHOLD_OFFSET).then_some(0.0);
@@ -480,6 +481,9 @@ impl Page {
             .map(|(field, look)| (field, slider(&form, &panel, of_band(0, field), &look)))
             .into();
         let slope = choice(&form, "&Slope", SLOPE);
+        let strength = slider(&form, &panel, of_band(0, STRENGTH), &look_of(STRENGTH));
+        strength.show(false);
+        sliders.push((STRENGTH, strength));
         let channels = choice(&form, "C&hannels", CHANNELS);
         let dynamics = choice(&form, "Dyna&mics", DYNAMICS);
         let mut choices = vec![kind, slope, channels, dynamics];
@@ -554,12 +558,14 @@ impl Page {
         compensation_label.show(false);
         let sides = SizerFlag::Expand | SizerFlag::Left | SizerFlag::Top;
         form.sizer().add(&compensation_label, 0, sides, 8);
-        let phase = [PHASE, RESOLUTION].map(|index| {
+        let global_choice = |index| {
             let (label, control) = hidden_choice(&form, &panel, index);
             (index, label, control)
-        });
+        };
+        let [phase, resolution] = [PHASE, RESOLUTION].map(global_choice);
         let linear_dynamics = form.check_box("Linear phase for dynamic bands");
         let parallel = form.check_box("Pa&rallel form");
+        let through = global_choice(OUTPUT_CHANNELS);
         let invert = form.check_box("Invert &polarity");
         let bypass_all = form.check_box("Byp&ass equalizer");
         let below = form;
@@ -599,7 +605,7 @@ impl Page {
                 (LINEAR_DYNAMICS, linear_dynamics),
                 (COMPENSATION, compensation),
             ],
-            phase,
+            phase: [phase, resolution, through],
             setting,
             compensation_label,
             listens: Cell::default(),
@@ -1213,10 +1219,10 @@ impl Page {
         enable(&self.delete, band.is_some());
     }
 
-    /// Shows the settings of the dynamics that do something, and hides the others, so that the
+    /// Shows the strength and the dynamics where they do something, and hides the others, so that the
     /// Tab key does not stop at them.
     fn show_dynamics(&self, band: Option<&Band>) {
-        let fields = (TARGET_GAIN..FIELDS).filter(|f| band.is_some_and(|b| uses_dynamic(b, *f)));
+        let fields = (TARGET_GAIN..FIELDS).filter(|f| band.is_some_and(|b| uses_hidden(b, *f)));
         let wanted: Vec<_> = fields.collect();
         if *self.shown.borrow() == wanted {
             return;

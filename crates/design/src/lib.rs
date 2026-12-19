@@ -12,15 +12,18 @@
 
 mod cascade;
 mod map;
+mod partial;
 mod prototype;
 mod realize;
 mod response;
 mod spec;
 
 pub use cascade::{
-    Cascade, GainDesign, MAX_SECTIONS, design, design_factors, design_parallel, design_prototype,
+    Cascade, GainDesign, MAX_SECTIONS, design, design_factors, design_into, design_parallel,
+    design_prototype,
 };
 pub use map::{Factor, Factors};
+pub use partial::PartialPass;
 pub use prototype::AnalogSection;
 pub use realize::{DirectForm, Realization, StateVariable};
 pub use response::{Complex, Response};

@@ -26,6 +26,7 @@ fn spec(kind: FilterType, frequency_hz: f64, gain_db: f64, q: f64) -> FilterSpec
         frequency_hz,
         gain_db,
         q,
+        strength: 1.0,
     }
 }
 

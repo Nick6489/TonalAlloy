@@ -149,7 +149,7 @@ Tonal Alloy takes nothing from this interface. What it must do better, and how w
 | Filter design, prototypes, section arrangement | Direct port. Done and verified | 1 |
 | Direct and state variable forms | Direct port. Done and verified | 1 |
 | Parameter movement, type and slope changes, bypass | Redesigned. Done | 1 |
-| Pass scale (partial strength for pass filters, new in 1.5.0) | Port later. Not in the brief, and used by upstream presets | 3 |
+| Pass scale (partial strength for pass filters, new in 1.5.0) | Ported, with the sections in another arrangement | 3 |
 | Channel routing | Port the order of processing, redesign the code | 2 |
 | Detector, transfer curve, follower | Direct port first, then selectable channel linking | 3 |
 | Relative and automatic threshold | Port, made independent of block size | 3 |
@@ -318,7 +318,7 @@ Compared with commit `a92d059`, the output was bit for bit identical over 31,030
 
 - Yuriy Ivantsov, [On the ideal bilinear and biquadratic digital filter](https://ivantsovy.com/research/paper1.pdf), 2025, revised 2026. Read for the first- and second-order derivations.
 - Yuriy Ivantsov, [On the state space of a linear digital filter](https://ivantsovy.com/research/paper2.pdf), 2025, revised 2026. Read in part.
-- Tomás Oliveira e Silva, [Rational orthonormal functions](https://sweet.ua.pt/tos/bib/8.2.pdf), 1999. Concerns the pass scale filter; abstract only, to be read before Phase 3.
+- Tomás Oliveira e Silva, [Rational orthonormal functions](https://sweet.ua.pt/tos/bib/8.2.pdf), 1999. Concerns the pass scale filter; abstract only.
 - Darabundit and Abel, Conformal maps for the discretization of analog filters near the Nyquist limit, DAFx 2021. **Not read**: the server did not respond.
 
 ## Status
@@ -330,7 +330,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 778 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 803 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 All bands run in direct form, the reference's default. The reference has one list of six structures. Here the parallel form is a switch of its own, and the phase will be another setting, because adding choices to a list later would move the automation of existing projects. State variable has the same response as the direct form and is not offered.
 
@@ -373,7 +373,11 @@ The gain of a moving band is designed anew for every sample. The part of the des
 
 The latency is reported in both formats, and only changes once the slider has rested for 0.3 seconds. CLAP lets it change only when the host restarts the plugin, so the plugin asks for that. A VST3 changes its delay with a crossfade and tells the host, because REAPER 7.86 does not restart it.
 
-Still missing from Phase 3: the pass scale.
+- Low and high passes at part of their strength, the pass scale of the reference.
+
+The curve is a row of poles and zeros, two octaves apart, with bells for the resonance at the corner. The reference runs it in a lattice form of its own. Here it runs in the same direct form as everything else, in up to 37 sections. The responses agree to 7 digits, and the plugins null, see [What matches ZL Equalizer 2](zl-parity.md). The first version merged the poles in pairs, as biquads. That matched the reference as well, but the lowest two poles of a pass at 10 Hz were so close to DC that 64 bits could not tell them from an endless drift, which our own test of stability found. They are now sections of first order.
+
+- Output of only left, right, mid or side, after everything else but the bypass.
 
 Phase 4 so far:
 

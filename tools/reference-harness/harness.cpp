@@ -1,11 +1,12 @@
 // Tonal Alloy reference harness.
-// Copyright (C) 2026 Tonal Alloy contributors. SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Nick Giannak III and contributors. SPDX-License-Identifier: AGPL-3.0-only
 //
 // Links the unmodified ZL Equalizer 2 DSP headers (AGPL-3.0, (C) zsliu98) at the pinned
 // commit and writes what they compute, so the Rust port is compared with measured behaviour.
 //
 //   harness coeffs   > coefficients.txt
 //   harness parallel > parallel.txt
+//   harness partial  > partial.txt
 //   harness audio    > audio.txt
 //   harness transitions <dir>
 //   harness bench
@@ -21,6 +22,7 @@
 
 #include "dsp/filter/iir_filter/iir_filter.hpp"
 #include "dsp/filter/ideal_filter/ideal.hpp"
+#include "dsp/filter/scaled_pass/scaled_pass.hpp"
 #include "dsp/filter/dynamic_filter/dynamic_tdf.hpp"
 #include "dsp/filter/dynamic_filter/dynamic_svf.hpp"
 
@@ -97,6 +99,38 @@ static void emitParallel(const char* tag, const FilterParameters& p, const doubl
     std::printf("%s %zu", tag, n);
     for (size_t i = 0; i < n; ++i) for (const double v : c[i]) { std::printf(" %.17g", v); }
     std::printf("\n");
+}
+
+// The response and not the sections, which Tonal Alloy arranges in another way.
+static void partialCase(const FilterType t, const size_t order, const double fs, const double f, const double scale,
+                        const double q) {
+    scaled_pass::Designer<IvantsovCoeff> design{};
+    design.update(t == kLowPass ? kScaledLowPass : kScaledHighPass, order, f, fs, q, scale);
+    std::printf("case %s %zu %.17g %.17g %.17g %.17g\n", kNames[t], order, fs, f, scale, q);
+    std::printf("response");
+    for (int i = 1; i < 32; ++i) {
+        const auto w = std::numbers::pi * std::pow(2.0, -0.5 * (31 - i) - 0.01);
+        const auto h = scaled_pass::getResponse<IvantsovCoeff>(design.getCoefficients(), w);
+        std::printf(" %.17g %.17g", h.real(), h.imag());
+    }
+    std::printf("\n");
+}
+
+static void partial() {
+    constexpr std::array<size_t, 7> orders{1, 2, 4, 6, 8, 12, 16};
+    constexpr std::array<double, 5> rates{44100, 48000, 96000, 192000, 384000};
+    Rng rng;
+    for (const auto type : {kLowPass, kHighPass}) {
+        for (const auto order : orders) {
+            for (const auto fs : rates) {
+                for (const double scale : {0.0, 0.5, 1.0}) { partialCase(type, order, fs, 1000.0, scale, 0.707); }
+                for (int i = 0; i < 6; ++i) {
+                    const auto f = rng.log(10, 160000), scale = rng.unit(), q = rng.log(0.025, 25);
+                    partialCase(type, order, fs, f, scale, q);
+                }
+            }
+        }
+    }
 }
 
 static void parallel() {
@@ -262,6 +296,7 @@ int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "coeffs") { coeffs(); }
     else if (mode == "parallel") { parallel(); }
+    else if (mode == "partial") { partial(); }
     else if (mode == "audio") { audio(); }
     else if (mode == "transitions" && argc > 2) { transitions(argv[2]); }
     else if (mode == "bench") {
@@ -272,6 +307,6 @@ int main(int argc, char** argv) {
         benchOne<TDF<double, 16>>("df highpass96 x1", hp, 1, false);
         benchOne<SVF<double, 16>>("svf highpass96 x1", hp, 1, false);
         benchOne<TDF<double, 16>>("df peak12 x24 Q-ramp", peak, 24, true);
-    } else { std::fprintf(stderr, "usage: harness coeffs|parallel|audio|transitions <dir>|bench\n"); return 2; }
+    } else { std::fprintf(stderr, "usage: harness coeffs|parallel|partial|audio|transitions <dir>|bench\n"); return 2; }
     return 0;
 }

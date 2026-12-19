@@ -55,7 +55,8 @@ pub fn write(values: &Values) -> String {
             let i = of_band(b, field);
             let p = param(i);
             // a static band is shorter without the dynamics that nobody has touched
-            if field < DYNAMICS || !is_static || values[i] != p.field.default {
+            let is_always = field < DYNAMICS || !is_static && field != STRENGTH;
+            if is_always || values[i] != p.field.default {
                 insert(&mut band, p, values[i]);
             }
         }
@@ -220,11 +221,12 @@ const ZL_BAND: [(&str, usize); 26] = [
     ("side_freq", DETECTOR_FREQUENCY),
     ("side_q", DETECTOR_Q),
 ];
-const ZL_GLOBAL: [(&str, usize); 4] = [
+const ZL_GLOBAL: [(&str, usize); 5] = [
     ("total_output_gain", OUTPUT_GAIN),
     ("total_gain_scale", GAIN_SCALE),
     ("total_phase_flip", INVERT),
     ("total_lookahead", LOOKAHEAD),
+    ("total_output_stereo", OUTPUT_CHANNELS),
 ];
 
 fn read_zl(state: &Value) -> Result<Preset, String> {
@@ -278,19 +280,18 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
             }
             continue;
         }
-        let number = band + 1;
         if is_dynamic {
             let is_bypassed = is_on(&format!("dynamic_bypass{band}"));
             values[of_band(band, DYNAMICS)] = if is_bypassed { 1.0 } else { 2.0 };
             values[of_band(band, DETECTOR_SOURCE)] = f64::from(u8::from(is_external));
         }
         let is_pass = matches!(values[of_band(band, TYPE)] as usize, 2 | 4);
-        let scale = get(&format!("pass_scale_v{band}")).unwrap_or(100.0);
-        if is_pass && is_on(&format!("pass_scale_on{band}")) && scale != 100.0 {
-            notes.push(format!(
-                "Band {number} is a pass filter at {scale} % strength there. Here it has full \
-                 strength."
-            ));
+        if is_pass
+            && is_on(&format!("pass_scale_on{band}"))
+            && let Some(scale) = get(&format!("pass_scale_v{band}"))
+        {
+            let index = of_band(band, STRENGTH);
+            values[index] = param(index).legal(scale);
         }
     }
     match get("total_filter_structure").unwrap_or(0.0) as usize {
@@ -323,13 +324,6 @@ fn read_zl(state: &Value) -> Result<Preset, String> {
              the Compare menu sets a fixed one."
                 .into(),
         );
-    }
-    let part = param(of_band(0, CHANNELS)).format(get("total_output_stereo").unwrap_or(0.0));
-    if part != "Stereo" {
-        notes.push(format!(
-            "Only the {} signal is let through there. Here everything is.",
-            part.to_lowercase()
-        ));
     }
     Ok(finish(&values, notes))
 }
@@ -706,15 +700,12 @@ mod tests {
             ("pass_scale_v3", json!(50.0)),
         ];
         let preset = read(&zl("Para", &settings)).unwrap();
-        assert_eq!(apply(&preset)[COMPENSATION], 1.0);
+        let values = apply(&preset);
+        assert_eq!((values[COMPENSATION], values[OUTPUT_CHANNELS]), (1.0, 3.0));
+        let strengths = [0, 2, 3].map(|b| values[of_band(b, STRENGTH)]);
+        assert_eq!(strengths, [100.0, 50.0, 100.0]);
         let notes = preset.notes;
-        let parts = [
-            "Band 3 is a pass filter at 50 %",
-            "zero phase",
-            "Static gain",
-            "Auto gain",
-            "Only the mid signal",
-        ];
+        let parts = ["zero phase", "Static gain", "Auto gain"];
         assert_eq!(notes.len(), parts.len(), "{notes:#?}");
         for (note, part) in notes.iter().zip(parts) {
             assert!(note.contains(part), "{note}");

@@ -373,6 +373,9 @@ impl Engine {
             (_, params::OUTPUT_GAIN) => self.equalizer.set_output_gain(plain),
             (_, params::GAIN_SCALE) => self.equalizer.set_gain_scale(plain / 100.0),
             (_, params::INVERT) => self.equalizer.set_inverted(plain >= 0.5),
+            (_, params::OUTPUT_CHANNELS) => self
+                .equalizer
+                .set_output_channels(choice(&ChannelMode::ALL, plain)),
             (_, params::PARALLEL) => self.equalizer.set_parallel(plain >= 0.5),
             (_, params::PHASE) => self.equalizer.set_phase_linear(plain >= 0.5),
             (_, params::COMPENSATION) => self.equalizer.set_compensated(plain >= 0.5),
@@ -393,6 +396,7 @@ impl Engine {
                 frequency_hz: value(params::FREQUENCY),
                 gain_db: value(params::GAIN),
                 q: value(params::Q),
+                strength: value(params::STRENGTH) / 100.0,
             };
             let states = [BandState::Off, BandState::Bypassed, BandState::On];
             let state = choice(&states, value(params::STATE));
@@ -471,6 +475,7 @@ impl Engine {
                 } else {
                     q
                 },
+                strength: 1.0,
             },
         }
     }

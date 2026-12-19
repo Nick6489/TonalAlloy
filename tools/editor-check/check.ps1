@@ -257,6 +257,9 @@ public static class Check {
                 UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true };
             plugin.OutputDataReceived += (s, a) => { if (a.Data != null) lock (edits) edits.Add(a.Data); };
             Func<string, bool> said = x => { lock (edits) return edits.Contains(x); };
+            var about = FileVersionInfo.GetVersionInfo(editorPath);
+            Expect("the program says what it is: " + about.FileDescription + " " + about.ProductVersion + ", " + about.CompanyName, about.ProductName == "Tonal Alloy"
+                && about.FileDescription == "Tonal Alloy Editor" && about.ProductVersion != null && about.FileVersion.StartsWith(about.ProductVersion), log, ref failures);
             editor = Start(editorPath, "1");
             var handle = IntPtr.Zero;
             Until("window", () => (handle = Window(editor.Id, "Tonal Alloy")) != IntPtr.Zero ? "" : null);
@@ -399,8 +402,14 @@ public static class Check {
             Until("dynamics again", () => has("Target gain") ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)6114, IntPtr.Zero); // Previous Band: a high pass
             Until("a high pass has no dynamics", () => !has("Target gain") ? "" : null);
+            Until("but a strength", () => has("Strength") ? "" : null);
+            ((ValuePattern)Find(root, ControlType.Slider, "Strength").GetCurrentPattern(ValuePattern.Pattern)).SetValue("37.5");
+            Until("the plugin hears of the strength", () => said("Drums: Band 1 Strength = 37.5") ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("the strength is undone", () => said("Drums: Band 1 Strength = 100.0") ? "" : null);
+            Expect("a pass has a strength", true, log, ref failures);
             PostMessage(handle, 0x111, (IntPtr)6115, IntPtr.Zero); // Next Band
-            Until("they come back", () => has("Target gain") ? "" : null);
+            Until("they come back", () => has("Target gain") && !has("Strength") ? "" : null);
             Expect("the row: " + Rows(root)[1], Rows(root)[1].Contains("dynamic to -9.5 dB"), log, ref failures);
             PostMessage(handle, 0x111, (IntPtr)dynamics, IntPtr.Zero);
             Until("the settings are hidden again", () => !has("Target gain") ? "" : null);
@@ -474,6 +483,17 @@ public static class Check {
             PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
             Until("the lookahead is undone", () => said("Drums: Lookahead = 0.00") ? "" : null);
             Expect("the lookahead is set, and undone", true, log, ref failures);
+            PostMessage(handle, 0x111, (IntPtr)6113, IntPtr.Zero); // Band List
+            Until("the list", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            for (int i = 0; i < 40 && Stop(Focus(handle)) != "ComboBox \"Output channels\""; i++) {
+                var from = Focus(handle); Key(from, 9, false);
+                Until("Tab", () => { var w = Focus(handle); return w != from && w != IntPtr.Zero ? "" : null; });
+            }
+            Key(Focus(handle), down, true);
+            Until("the plugin hears of the channels", () => said("Drums: Output Channels = Left") ? "" : null);
+            PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo
+            Until("the channels are undone", () => said("Drums: Output Channels = Stereo") && Chosen(root, "Output channels") == "Stereo" ? "" : null);
+            Expect("only some channels are let through, and undone", true, log, ref failures);
 
             var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tonal-alloy-check-" + Process.GetCurrentProcess().Id);
             System.IO.Directory.CreateDirectory(folder);

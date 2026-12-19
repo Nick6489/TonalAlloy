@@ -72,6 +72,11 @@ impl FilterType {
         !matches!(self, Self::FlatTilt | Self::FlatGain)
     }
 
+    /// Whether the strength changes the response.
+    pub const fn has_strength(self) -> bool {
+        matches!(self, Self::LowPass | Self::HighPass)
+    }
+
     /// The gentlest slope the type exists at: a bell, notch or band pass has two sides.
     pub const fn min_slope(self) -> Slope {
         match self {
@@ -129,6 +134,10 @@ pub struct FilterSpec {
     pub frequency_hz: f64,
     pub gain_db: f64,
     pub q: f64,
+    /// How much of a low or high pass there is, from 0 to 1. It multiplies the dB of its Butterworth
+    /// curve, so half of 24 dB per octave are 12. What another Q than 0.7071 changes stays as it is.
+    /// Other types do not have it.
+    pub strength: f64,
 }
 
 impl Default for FilterSpec {
@@ -139,6 +148,7 @@ impl Default for FilterSpec {
             frequency_hz: 1000.0,
             gain_db: 0.0,
             q: std::f64::consts::FRAC_1_SQRT_2,
+            strength: 1.0,
         }
     }
 }
@@ -159,7 +169,18 @@ impl FilterSpec {
             frequency_hz: keep(self.frequency_hz, FREQUENCY_RANGE_HZ, default.frequency_hz),
             gain_db: keep(self.gain_db, GAIN_RANGE_DB, default.gain_db),
             q: keep(self.q, Q_RANGE, default.q),
+            strength: if self.kind.has_strength() {
+                keep(self.strength, (0.0, 1.0), default.strength)
+            } else {
+                default.strength
+            },
         }
+    }
+
+    /// Whether the filter is a low or high pass at less than its full strength. That takes other
+    /// sections, and more of them.
+    pub fn is_partial(&self) -> bool {
+        self.kind.has_strength() && self.strength != 1.0
     }
 
     /// Whether the filter can run beside others instead of after them: a gentle bell or shelf.
@@ -173,7 +194,9 @@ impl FilterSpec {
 
     /// Whether going to `other` needs another arrangement of sections, not just other values.
     pub fn layout_differs(&self, other: &Self) -> bool {
-        self.kind != other.kind || (self.kind.has_slope() && self.slope != other.slope)
+        self.kind != other.kind
+            || (self.kind.has_slope() && self.slope != other.slope)
+            || self.is_partial() != other.is_partial()
     }
 }
 

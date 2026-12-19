@@ -137,6 +137,7 @@ fn with_values(kind: FilterType, [hz, db, q]: [f64; VALUES]) -> FilterSpec {
         frequency_hz: hz.exp().clamp(RANGE_HZ.0 * 0.75, RANGE_HZ.1 * 1.25),
         gain_db: db.clamp(-30.0, 30.0),
         q: q.exp().clamp(q_range.0, q_range.1),
+        ..FilterSpec::default()
     }
 }
 

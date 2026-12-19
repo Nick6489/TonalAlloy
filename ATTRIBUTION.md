@@ -12,6 +12,7 @@ Ported to Rust and modified in December 2026:
 |---|---|
 | `crates/design/src/map.rs` | `iir_filter/coeff/ivantsov_common.hpp`, `ivantsov_profiles.hpp`, `ivantsov_design.hpp`, including the fitted constants |
 | `crates/design/src/cascade.rs` | `filter_design/filter_design.hpp`, `helpers.hpp`, `ideal_filter/coeff/ideal_coeff.cpp`, and the parallel form from `iir_filter/parallel/parallel.hpp` |
+| `crates/design/src/partial.rs` | `scaled_pass/coeff.hpp`, `scaled_pass/design.hpp` |
 | `crates/design/src/realize.rs` | `iir_filter/coeff/ivantsov_design.hpp`, `iir_filter/iir/iir_processor.hpp` |
 | `crates/dsp/src/filter.rs` | `iir_filter/iir/serial_iir.hpp`, in outline |
 | `crates/dsp/src/equalizer.rs` | The order of the channel groups, and the parallel bands before them, from `source/zlp/controller.cpp` |

@@ -5,62 +5,83 @@
 //! From a filter to its cascade of first- and second-order sections.
 
 use crate::map::{Factor, Factors, Map, NotchShape, Profile, Shape, parallel_bell};
+use crate::partial::PartialPass;
 use crate::prototype::AnalogSection;
 use crate::realize::Realization;
 use crate::response::{Complex, Response};
 use crate::spec::{FilterSpec, FilterType, db_to_gain};
 use std::f64::consts::{FRAC_1_SQRT_2, LN_10, LOG10_2, PI, SQRT_2, TAU};
 
-/// The most sections any filter needs: a 96 dB/octave bell, one shelf bank per edge.
-pub const MAX_SECTIONS: usize = 16;
+/// The most sections any filter needs: a [partial pass](crate::PartialPass) of 96 dB/octave has 8
+/// for the filter itself, 13 bells, and 16 poles of first order.
+pub const MAX_SECTIONS: usize = 37;
+/// The same without partial passes: a 96 dB/octave bell, one shelf bank per edge. They are designed
+/// for every sample while they move, so nothing larger is copied around for them.
+const USUAL_SECTIONS: usize = 16;
 
 /// A designed filter: up to [`MAX_SECTIONS`] sections in series, stored in place.
 #[derive(Clone, Copy, Debug)]
-pub struct Cascade<S> {
-    sections: [S; MAX_SECTIONS],
+pub struct Cascade<S, const N: usize = MAX_SECTIONS> {
+    sections: [S; N],
     len: usize,
-    first_order: bool,
+    /// How many of them are first order. They come first.
+    first: usize,
 }
 
-impl<S: Copy + Default> Default for Cascade<S> {
+impl<S: Copy + Default, const N: usize> Default for Cascade<S, N> {
     fn default() -> Self {
         Self {
-            sections: [S::default(); MAX_SECTIONS],
+            sections: [S::default(); N],
             len: 0,
-            first_order: false,
+            first: 0,
         }
     }
 }
 
-impl<S: Copy + Default> Cascade<S> {
+impl<S: Copy + Default, const N: usize> Cascade<S, N> {
     /// The sections, in processing order.
     pub fn sections(&self) -> &[S] {
         &self.sections[..self.len]
     }
 
-    /// Whether the sections are first order. A cascade never mixes the two.
-    pub fn is_first_order(&self) -> bool {
-        self.first_order
+    /// How many of the sections are first order. The second-order ones follow them.
+    pub fn first_order(&self) -> usize {
+        self.first
     }
 
-    fn push(&mut self, section: S) {
+    pub(crate) fn push(&mut self, section: S) {
         self.sections[self.len] = section;
         self.len += 1;
     }
 
-    fn map<T: Copy + Default>(&self, f: impl Fn(S) -> T) -> Cascade<T> {
-        let mut out = Cascade {
-            first_order: self.first_order,
-            ..Cascade::default()
-        };
-        for &section in self.sections() {
-            out.push(f(section));
-        }
+    /// Adds a first-order section, before any other is there.
+    pub(crate) fn push_first(&mut self, section: S) {
+        debug_assert_eq!(self.len, self.first);
+        self.push(section);
+        self.first += 1;
+    }
+
+    /// Becomes `from` in another form. What is beyond its end is not touched.
+    pub(crate) fn take<T: Copy + Default, const M: usize>(
+        &mut self,
+        from: &Cascade<T, M>,
+        f: impl Fn(T) -> S,
+    ) {
+        (self.len, self.first) = (0, from.first);
+        from.sections().iter().for_each(|&s| self.push(f(s)));
+    }
+
+    pub(crate) fn map<T: Copy + Default, const M: usize>(
+        &self,
+        f: impl Fn(S) -> T,
+    ) -> Cascade<T, M> {
+        let mut out = Cascade::default();
+        out.take(self, f);
         out
     }
 }
 
-impl<S: Response + Copy + Default> Response for Cascade<S> {
+impl<S: Response + Copy + Default, const N: usize> Response for Cascade<S, N> {
     fn response(&self, w: f64) -> Complex {
         self.sections()
             .iter()
@@ -71,12 +92,26 @@ impl<S: Response + Copy + Default> Response for Cascade<S> {
 /// Designs the digital filter. Bounded and without allocation, so it may run on the audio
 /// thread. `spec` must be [sanitized](FilterSpec::sanitized).
 pub fn design<R: Realization>(spec: &FilterSpec, sample_rate: f64) -> Cascade<R> {
-    build::<Digital>(spec, sample_rate).map(R::realize)
+    let mut out = Cascade::default();
+    design_into(spec, sample_rate, &mut out);
+    out
+}
+
+/// The same in the place of another filter, which is faster.
+pub fn design_into<R: Realization>(spec: &FilterSpec, sample_rate: f64, out: &mut Cascade<R>) {
+    if spec.is_partial() {
+        PartialPass::new(spec, sample_rate).design_into(spec, out);
+    } else {
+        out.take(&build::<Digital>(spec, sample_rate), R::realize);
+    }
 }
 
 /// Designs the same sections without a structure, to look at their response.
 pub fn design_factors(spec: &FilterSpec, sample_rate: f64) -> Cascade<Factors> {
-    build::<Digital>(spec, sample_rate)
+    if spec.is_partial() {
+        return PartialPass::new(spec, sample_rate).factors(spec);
+    }
+    build::<Digital>(spec, sample_rate).map(|s| s)
 }
 
 /// Designs what a filter in parallel form adds to its input, for an added gain of 1: the output
@@ -105,9 +140,9 @@ pub fn design_parallel<R: Realization>(spec: &FilterSpec, sample_rate: f64) -> C
     design(&FilterSpec { kind, ..*spec }, sample_rate)
 }
 
-/// Designs the analog prototype the digital filter approximates.
+/// Designs the analog prototype the digital filter approximates, at full strength.
 pub fn design_prototype(spec: &FilterSpec, sample_rate: f64) -> Cascade<AnalogSection> {
-    build::<Analog>(spec, sample_rate)
+    build::<Analog>(spec, sample_rate).map(|s| s)
 }
 
 /// The side a shelf's gain is on.
@@ -144,7 +179,7 @@ trait Domain {
     fn bell(x: f64, gain: f64, q: f64) -> Self::Section;
 }
 
-type Sections<D> = Cascade<<D as Domain>::Section>;
+type Sections<D> = Cascade<<D as Domain>::Section, USUAL_SECTIONS>;
 
 fn build<D: Domain>(spec: &FilterSpec, sample_rate: f64) -> Sections<D> {
     let mut out = Cascade::default();
@@ -154,6 +189,7 @@ fn build<D: Domain>(spec: &FilterSpec, sample_rate: f64) -> Sections<D> {
         frequency_hz: f,
         gain_db: db,
         q,
+        strength: _,
     } = *spec;
     let order = slope.max(kind.min_slope()).order();
     let x = f / sample_rate;
@@ -162,7 +198,7 @@ fn build<D: Domain>(spec: &FilterSpec, sample_rate: f64) -> Sections<D> {
         FilterType::FlatTilt => flat_tilt::<D>(&mut out, f, db, sample_rate),
         FilterType::LowPass | FilterType::HighPass | FilterType::AllPass => {
             if order == 1 {
-                out.first_order = true;
+                out.first = 1;
                 out.push(D::first_pass(kind, x));
             } else {
                 let bank = D::bank(kind, x, order);
@@ -206,7 +242,7 @@ fn shelf_gain(db: f64, sections: usize) -> f64 {
 
 fn shelf<D: Domain>(out: &mut Sections<D>, side: Shelf, x: f64, db: f64, order: usize, q: f64) {
     if order == 1 {
-        out.first_order = true;
+        out.first = 1;
         out.push(D::first_shelf(side, side.kind(), x, db_to_gain(0.5 * db)));
     } else {
         let g = shelf_gain(db, order / 2);
@@ -257,7 +293,7 @@ fn flat_tilt<D: Domain>(out: &mut Sections<D>, pivot: f64, db: f64, fs: f64) {
     // the analog cascade's power at the pivot, to bring it to 0 dB there
     let mut power = 1.0;
     let mut corner = 2.5;
-    out.first_order = true;
+    out.first = count;
     for _ in 0..count {
         let ratio = (pivot / corner) * (pivot / corner);
         power *= (gain * gain * ratio + gain) / (ratio + gain);
@@ -271,7 +307,7 @@ fn flat_tilt<D: Domain>(out: &mut Sections<D>, pivot: f64, db: f64, fs: f64) {
 
 /// Calls `section` with the Q of each section: Butterworth at 0.7071, then spread so that the
 /// response at the cutoff follows `q` while the sharpest sections take the larger share.
-fn for_each_q(order: usize, q: f64, mut section: impl FnMut(f64)) {
+pub(crate) fn for_each_q(order: usize, q: f64, mut section: impl FnMut(f64)) {
     let count = order / 2;
     if count == 1 {
         return section(q);
@@ -412,7 +448,7 @@ fn bell_shape(x: f64, q: f64) -> Shape {
         .over_q(q)
 }
 
-fn bell_factors(a: Shape, gain: f64) -> Factors {
+pub(crate) fn bell_factors(a: Shape, gain: f64) -> Factors {
     let y = a.s - a.r;
     Factors::Second {
         gain: 1.0,
@@ -424,7 +460,7 @@ fn bell_factors(a: Shape, gain: f64) -> Factors {
 /// The part of a bell or shelf design that stays fixed while only gain changes.
 #[derive(Clone, Debug)]
 pub struct GainDesign {
-    shapes: [Shape; MAX_SECTIONS],
+    shapes: [Shape; USUAL_SECTIONS],
     kind: GainKind,
 }
 
@@ -442,7 +478,7 @@ impl GainDesign {
         let x = spec.frequency_hz / sample_rate;
         let order = spec.slope.max(spec.kind.min_slope()).order();
         let count = order / 2;
-        let mut shapes = [Shape::default(); MAX_SECTIONS];
+        let mut shapes = [Shape::default(); USUAL_SECTIONS];
         let mut bank = |side: Shelf, x, q, start: usize| {
             let bank = Digital::bank(side.kind(), x, order);
             let mut i = start;
@@ -480,9 +516,12 @@ impl GainDesign {
         Self { shapes, kind }
     }
 
-    /// Realize the same sections as [`design`] at this gain.
-    pub fn at<R: Realization>(&self, gain_db: f64) -> Cascade<R> {
-        let mut out = Cascade::default();
+    /// Realize the same sections as [`design`] at this gain, in the place of another filter.
+    pub fn design_into<R: Realization>(&self, gain_db: f64, out: &mut Cascade<R>) {
+        if let GainKind::Full(spec, fs) = self.kind {
+            return design_into(&FilterSpec { gain_db, ..spec }, fs, out);
+        }
+        (out.len, out.first) = (0, 0);
         let mut shelf = |shapes: &[Shape], side, db| {
             let g = shelf_gain(db, shapes.len());
             for &shape in shapes {
@@ -499,9 +538,8 @@ impl GainDesign {
                 shelf(&self.shapes[..n], Shelf::Low, -gain_db);
                 shelf(&self.shapes[n..2 * n], Shelf::Low, gain_db);
             }
-            GainKind::Full(spec, fs) => return design(&FilterSpec { gain_db, ..spec }, fs),
+            GainKind::Full(..) => {}
         }
-        out
     }
 }
 

@@ -10,8 +10,8 @@
 //! filter still passes energy. Ivantsov derives the pair in closed form (eqs. 2.10 and 2.11);
 //! ZL Equalizer 2 adds small fitted corrections per filter type, its "profiles".
 
-use crate::spec::FilterType;
-use std::f64::consts::{FRAC_2_PI, PI};
+use crate::spec::{FREQUENCY_RANGE_HZ, FilterType};
+use std::f64::consts::{FRAC_2_PI, LN_10, PI};
 
 const INV_PI_SQ: f64 = 1.0 / (PI * PI);
 const SIGMA: f64 = 2.00143;
@@ -132,6 +132,84 @@ impl Profile {
         }
     }
 
+    /// How many poles, `spacing` octaves apart, a [partial pass](crate::PartialPass) needs from
+    /// its corner on, for an error of 0.005 dB between 10 Hz and Nyquist at every frequency.
+    pub(crate) fn tail(&self, sample_rate: f64, order: usize, spacing: f64) -> usize {
+        let is_high = self.high_pass_map;
+        let (lowest, highest) = FREQUENCY_RANGE_HZ;
+        let (edge, corner) = if is_high {
+            (lowest, highest)
+        } else {
+            (0.5 * sample_rate, lowest)
+        };
+        // the squared cotangent at the edge of the range
+        let c = if is_high {
+            (PI * edge / sample_rate).tan().powi(2).recip()
+        } else {
+            0.0
+        };
+        let analog = (edge / corner).max(corner / edge);
+        let tolerance = (0.005 * LN_10 / 10.0).exp_m1();
+        let count = |distance: f64| {
+            let octaves = (distance.max(analog) / tolerance.sqrt()).log2();
+            (0.5 + octaves / spacing).ceil().max(1.0)
+        };
+        let squared = |r: f64, s: f64| {
+            if is_high {
+                (c + s) / r.max(1e-30)
+            } else {
+                r / (c + s).max(1e-30)
+            }
+        };
+        let end = Map::base(corner / sample_rate, is_high);
+        let without = squared(end.r, end.s);
+
+        // the corrections move the corner. Bounds for that, in pieces of all corner frequencies
+        const PIECES: i32 = 16;
+        let n = order as f64;
+        let k = self.warp.k + self.warp.c * (n - 2.0) / (n + 2.0);
+        let (from, to) = (lowest / sample_rate, highest / sample_rate);
+        let ratio = (to / from).powf(1.0 / f64::from(PIECES));
+        let mut most = without;
+        let mut x1 = from;
+        for i in 1..=PIECES {
+            let x2 = if i == PIECES { to } else { to.min(x1 * ratio) };
+            let (b1, b2) = (Map::base(x1, is_high), Map::base(x2, is_high));
+            let u = coordinate(0.5f64.clamp(x1, x2));
+            let t = u * (1.0 - u);
+            let term = 4.0 * t * t;
+            let [e1, e2] = [x1, x2].map(|x| k + self.warp.b * (2.0 * coordinate(x) - 1.0));
+            let least = (1.0 + term * e1.min(e2).min(0.0)).max(1e-6);
+            let largest = 1.0 + term * e1.max(e2).max(0.0);
+            // what is left of the larger one in a smooth difference of r and s
+            let rest = |r: f64, s: f64, other: f64| {
+                let (d, e) = (r - other, 1e-6 * r * s);
+                let root = (d * d + e).sqrt();
+                if d >= 0.0 {
+                    0.5 * (d + root)
+                } else {
+                    0.5 * e / (root - d)
+                }
+            };
+            let (low, high) = (rest(b2.r, b2.s, b1.s), rest(b1.r, b1.s, b2.s));
+            for w in [least, largest] {
+                let (r_low, r_high) = if w <= 1.0 {
+                    (b2.r * w + low * (1.0 - w), b1.r * w + high * (1.0 - w))
+                } else {
+                    (b2.r, b1.r + b1.r.min(b1.s) * (w - 1.0))
+                };
+                let distance = if is_high {
+                    squared(r_low, b1.s * w)
+                } else {
+                    squared(r_high, b2.s * w)
+                };
+                most = most.max(distance);
+            }
+            x1 = x2;
+        }
+        count(without.sqrt()).max(count(most.sqrt())) as usize
+    }
+
     /// A second-order all pass uses the damping corrections only.
     pub(crate) const fn without_warp(self) -> Self {
         Self {
@@ -210,6 +288,11 @@ impl Map {
 
     /// The corrected map of a filter of `order` at `x = f / fs`.
     pub(crate) fn new(x: f64, profile: &Profile, order: usize) -> Self {
+        Self::partial(x, profile, order, 1.0)
+    }
+
+    /// The same with only a part of the correction.
+    pub(crate) fn partial(x: f64, profile: &Profile, order: usize, part: f64) -> Self {
         let base = Self::base(x, profile.high_pass_map);
         let n = order as f64;
         let sw = profile.warp.at(coordinate(x), (n - 2.0) / (n + 2.0));
@@ -217,8 +300,8 @@ impl Map {
         // a smooth minimum of r and s
         let weight = 0.5 * (base.r + base.s - (d * d + 1e-6 * base.r * base.s).sqrt());
         Self {
-            r: base.r + weight * sw,
-            s: base.s + base.s * sw,
+            r: base.r + part * (weight * sw),
+            s: base.s + part * (base.s * sw),
         }
     }
 

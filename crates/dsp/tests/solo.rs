@@ -20,6 +20,7 @@ fn spec(kind: FilterType, slope: Slope, frequency_hz: f64, gain_db: f64, q: f64)
         frequency_hz,
         gain_db,
         q,
+        strength: 1.0,
     }
 }
 

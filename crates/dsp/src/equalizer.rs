@@ -35,6 +35,18 @@ pub enum ChannelMode {
 impl ChannelMode {
     /// Every mode, in processing order.
     pub const ALL: [Self; 5] = [Self::Stereo, Self::Left, Self::Right, Self::Mid, Self::Side];
+
+    /// What is left of a stereo signal when only this is let through: how much of the left and
+    /// right input is in the left output, and the same for the right output.
+    const fn matrix(self) -> [f64; 4] {
+        match self {
+            Self::Stereo => [1.0, 0.0, 0.0, 1.0],
+            Self::Left => [1.0, 0.0, 0.0, 0.0],
+            Self::Right => [0.0, 0.0, 0.0, 1.0],
+            Self::Mid => [0.5, 0.5, 0.5, 0.5],
+            Self::Side => [0.5, -0.5, -0.5, 0.5],
+        }
+    }
 }
 
 /// Where in the signal path a band works.
@@ -122,6 +134,9 @@ pub struct Equalizer<R> {
     is_measuring: bool,
     /// From 1 to -1 when the polarity is inverted.
     polarity: Ramp,
+    output_channels: ChannelMode,
+    /// Its matrix, or the way there.
+    matrix: [Ramp; 4],
     /// 1 when the equalizer is heard, 0 when bypassed.
     presence: Ramp,
     sample_rate: f64,
@@ -178,6 +193,8 @@ impl<R: Realization> Equalizer<R> {
             meter: Meter::new(sample_rate),
             is_measuring: false,
             polarity: Ramp::at(1.0),
+            output_channels: ChannelMode::Stereo,
+            matrix: ChannelMode::Stereo.matrix().map(Ramp::at),
             presence: Ramp::at(1.0),
             sample_rate,
             smoothing,
@@ -473,6 +490,16 @@ impl<R: Realization> Equalizer<R> {
             .go_over(to, self.smoothing.fade * self.sample_rate);
     }
 
+    /// Lets only a part of a stereo output through, also of a solo: one channel, what both share on
+    /// both, or their difference. A mono signal stays as it is.
+    pub fn set_output_channels(&mut self, channels: ChannelMode) {
+        self.output_channels = channels;
+        let fade = self.smoothing.fade * self.sample_rate;
+        for (ramp, to) in self.matrix.iter_mut().zip(channels.matrix()) {
+            ramp.go_over(to, fade);
+        }
+    }
+
     /// Returns the input unchanged, or not. The bands follow the signal meanwhile.
     pub fn set_bypassed(&mut self, bypassed: bool) {
         let to = if bypassed { 0.0 } else { 1.0 };
@@ -499,6 +526,7 @@ impl<R: Realization> Equalizer<R> {
         self.compensate();
         self.output_db = Glide::at(self.output_db.target(), self.smoothing.path);
         self.polarity = Ramp::at(self.polarity.target());
+        self.matrix = self.output_channels.matrix().map(Ramp::at);
         self.presence = Ramp::at(self.presence.target());
     }
 
@@ -753,7 +781,7 @@ impl<R: Realization> Equalizer<R> {
         }
     }
 
-    /// Output gain and polarity, then solo, then bypass.
+    /// Output gain and polarity, then solo, then the channels that are let through, then bypass.
     fn finish<const C: usize>(
         &mut self,
         dry: &[[f64; CHUNK]; C],
@@ -764,7 +792,10 @@ impl<R: Realization> Equalizer<R> {
         let moving = self.output_db.is_moving()
             || self.polarity.remaining() > 0
             || self.presence.remaining() > 0;
-        if !moving && solo.is_none() {
+        let is_part = C == 2
+            && (self.output_channels != ChannelMode::Stereo
+                || self.matrix.iter().any(|m| m.remaining() > 0));
+        if !moving && !is_part && solo.is_none() {
             let gain = db_to_gain(self.output_db.next()) * self.polarity.next();
             let bypassed = self.presence.next() == 0.0;
             for (io, dry) in io.iter_mut().zip(dry) {
@@ -780,12 +811,16 @@ impl<R: Realization> Equalizer<R> {
             let gain = db_to_gain(self.output_db.next()) * self.polarity.next();
             let k = fade_curve(self.presence.next());
             let alone = solo.map_or(0.0, |_| fade_curve(self.solo.next_presence()));
+            let mut out: [f64; C] = std::array::from_fn(|c| {
+                let x = io[c][i] * gain;
+                solo.map_or(x, |solo| mix(x, solo[c][i], alone))
+            });
+            if is_part && let [left, right] = &mut out[..] {
+                let [a, b, c, d] = self.matrix.each_mut().map(Ramp::next);
+                (*left, *right) = (a * *left + b * *right, c * *left + d * *right);
+            }
             for (c, io) in io.iter_mut().enumerate() {
-                let mut x = io[i] * gain;
-                if let Some(solo) = solo {
-                    x = mix(x, solo[c][i], alone);
-                }
-                io[i] = mix(dry[c][i], x, k);
+                io[i] = mix(dry[c][i], out[c], k);
             }
         }
     }

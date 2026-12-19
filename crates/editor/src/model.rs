@@ -30,6 +30,7 @@ pub struct Uses {
     pub gain: bool,
     pub slope: bool,
     pub q: bool,
+    pub strength: bool,
 }
 
 /// The slope a band really has: a bell, notch or band pass starts at 12 dB per octave.
@@ -52,10 +53,21 @@ pub fn uses(kind: f64, slope: f64) -> Uses {
         slope: has_slope,
         // a first-order filter has no Q
         q: has_slope && real_slope(kind, slope) >= 1.0,
+        strength: matches!(kind as usize, 2 | 4),
     }
 }
 
-/// Whether one of the settings of dynamics does anything in this band. Only those are shown.
+/// Whether a setting that is not always shown does anything in this band: the strength of a pass,
+/// or one of the dynamics.
+pub fn uses_hidden(band: &Band, field: usize) -> bool {
+    if field == STRENGTH {
+        uses(band[TYPE], band[SLOPE]).strength
+    } else {
+        uses_dynamic(band, field)
+    }
+}
+
+/// Whether one of the settings of dynamics does anything in this band.
 pub fn uses_dynamic(band: &Band, field: usize) -> bool {
     let is = |field: usize| band[field] >= 0.5;
     if !uses(band[TYPE], band[SLOPE]).gain {
@@ -114,7 +126,7 @@ pub fn switch_on_dynamics(band: &Band) -> Vec<(usize, f64)> {
 
 /// Whether all dynamics of a band are as they start.
 fn is_untouched(band: &Band) -> bool {
-    (DYNAMICS..FIELDS).all(|f| band[f] == param(of_band(0, f)).field.default)
+    (DYNAMICS..STRENGTH).all(|f| band[f] == param(of_band(0, f)).field.default)
 }
 
 /// One instance of the plugin, as the editor sees it.
@@ -374,6 +386,9 @@ impl Instance {
         if uses.slope && b[SLOPE] != 1.0 {
             line += &format!(", {}", text(SLOPE));
         }
+        if uses.strength && b[STRENGTH] != 100.0 {
+            line += &format!(", {} % strength", short(b[STRENGTH], 2));
+        }
         if b[CHANNELS] != 0.0 {
             line += &format!(", {}", text(CHANNELS).to_lowercase());
         }
@@ -469,6 +484,7 @@ pub fn band_of(filter: &FilterSpec) -> Band {
     band[FREQUENCY] = filter.frequency_hz;
     band[GAIN] = filter.gain_db;
     band[Q] = filter.q;
+    band[STRENGTH] = 100.0 * filter.strength;
     band
 }
 
@@ -615,7 +631,7 @@ mod tests {
 
     #[test]
     fn a_band_is_described_by_what_matters() {
-        let cases: [(&[(usize, f64)], &str); 8] = [
+        let cases: [(&[(usize, f64)], &str); 10] = [
             (&[(GAIN, 6.0), (Q, 1.0)], "3: Bell, 1 kHz, 6 dB, Q 1"),
             (
                 &[(GAIN, -2.25), (FREQUENCY, 82.4), (STATE, BYPASSED)],
@@ -625,6 +641,11 @@ mod tests {
                 &[(TYPE, 4.0), (SLOPE, 4.0), (FREQUENCY, 30.0), (GAIN, 5.0)],
                 "3: High Pass, 30 Hz, Q 0.71, 48 dB/oct",
             ),
+            (
+                &[(TYPE, 2.0), (STRENGTH, 37.5)],
+                "3: Low Pass, 1 kHz, Q 0.71, 37.5 % strength",
+            ),
+            (&[(STRENGTH, 50.0)], "3: Bell, 1 kHz, 0 dB, Q 0.71"),
             (
                 &[
                     (TYPE, 1.0),

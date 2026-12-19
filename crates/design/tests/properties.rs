@@ -38,6 +38,8 @@ fn every_spec(mut check: impl FnMut(FilterSpec, f64)) {
                                 frequency_hz,
                                 gain_db,
                                 q,
+                                // passes have this instead of a gain
+                                strength: (gain_db + 30.0) / 60.0,
                             };
                             check(spec.sanitized(), fs);
                         }
@@ -46,6 +48,44 @@ fn every_spec(mut check: impl FnMut(FilterSpec, f64)) {
             }
         }
     }
+}
+
+/// Measured: 0.329 dB, at 20 kHz below a low pass of 96 dB per octave at 10 kHz.
+const LIMIT_PARTIAL_DB: f64 = 0.35;
+
+/// The strength multiplies the dB of the whole curve.
+#[test]
+fn a_partial_pass_has_a_part_of_every_db() {
+    let mut worst = (0.0f64, String::new());
+    for kind in [FilterType::LowPass, FilterType::HighPass] {
+        for slope in Slope::ALL {
+            for strength in [0.1, 0.5, 0.9] {
+                for hz in [30.0, 1000.0, 10_000.0] {
+                    let full = FilterSpec {
+                        kind,
+                        slope,
+                        frequency_hz: hz,
+                        ..FilterSpec::default()
+                    };
+                    let part = FilterSpec { strength, ..full };
+                    for i in 0..=60 {
+                        let at = 20.0 * 1000f64.powf(f64::from(i) / 60.0);
+                        let [full, part] =
+                            [full, part].map(|s| magnitude_db::<DirectForm>(&s, 48_000.0, at));
+                        if full < -120.0 {
+                            continue;
+                        }
+                        let off = (part - strength * full).abs();
+                        if off > worst.0 {
+                            worst = (off, format!("{kind:?} {slope:?} {strength} {hz} {at}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("at most {:.3} dB off: {}", worst.0, worst.1);
+    assert!(worst.0 < LIMIT_PARTIAL_DB, "{worst:?}");
 }
 
 fn magnitude_db<R: tonal_alloy_design::Realization>(spec: &FilterSpec, fs: f64, hz: f64) -> f64 {
@@ -80,6 +120,7 @@ fn hostile_parameters_still_give_a_filter() {
                 frequency_hz: bad,
                 gain_db: bad,
                 q: bad,
+                strength: bad,
             };
             let cascade: Cascade<DirectForm> = design(&spec.sanitized(), 48_000.0);
             assert!(

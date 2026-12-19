@@ -43,6 +43,7 @@ const BELL: FilterSpec = FilterSpec {
     frequency_hz: 1000.0,
     gain_db: 6.0,
     q: 1.0,
+    strength: 1.0,
 };
 
 fn equalizer(spec: FilterSpec, dynamics: Dynamics) -> Eq {

@@ -12,12 +12,13 @@ Tonal Alloy is based on ZL Equalizer 2. This page says where the two sound the s
 
 ## The same
 
-Measured on 18 December 2026, and the parallel form and lookahead on 19 December, worst case of each group:
+Measured on 18 December 2026, and the parallel form, lookahead, partial strength and output channels on 19 December, worst case of each group:
 
 | Compared | Setups | What is left |
 |---|---|---|
 | Each of the 11 types at each of the 7 slopes | 77 | -272 dB |
-| One control at a time: sample rate, channel mode, gain scale, output gain, polarity, bypassed band, extreme frequency and Q | 39 | -213 dB |
+| One control at a time: sample rate, channel mode, gain scale, output gain, polarity, output channels, bypassed band, extreme frequency and Q | 51 | -213 dB |
+| Low and high passes at partial strength, 1 to 3 random ones, stereo and mono | 210 | -155 dB |
 | Random setups, stereo | 300 | -151 dB |
 | Random setups, mono | 100 | -100 dB |
 | Random setups with a gain scale | 100 | -135 dB |
@@ -59,9 +60,7 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 
 | What | State |
 |---|---|
-| Pass scale | Planned for Phase 3 |
 | Matched and mixed phase | Planned for Phase 4 |
-| Output of only left, right, mid or side | Not planned yet |
 | EQ matching | Will not be built. [Tone Trace](https://github.com/dgl1984/ToneTrace/) does that job. |
 
 ## Not compared

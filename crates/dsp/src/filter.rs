@@ -5,7 +5,8 @@
 
 use crate::smooth::{Glide, Ramp, Smoothing};
 use tonal_alloy_design::{
-    Cascade, FilterSpec, GainDesign, MAX_SECTIONS, Realization, db_to_gain, design, design_parallel,
+    Cascade, FilterSpec, GainDesign, MAX_SECTIONS, PartialPass, Realization, db_to_gain,
+    design_into, design_parallel,
 };
 
 /// The most channels a filter processes together.
@@ -39,6 +40,9 @@ pub struct ParametricFilter<R> {
     designed_db: f64,
     gain_design: Option<GainDesign>,
     log_q: Glide,
+    strength: Glide,
+    /// For a pass at less than its full strength.
+    partial: Option<PartialPass>,
     cascade: Cascade<R>,
     /// Whether the output is only what the filter adds to its input.
     is_parallel: bool,
@@ -67,6 +71,8 @@ impl<R: Realization> ParametricFilter<R> {
             designed_db: 0.0,
             gain_design: None,
             log_q: Glide::at(0.0, smoothing.path),
+            strength: Glide::at(1.0, smoothing.path),
+            partial: None,
             cascade: Cascade::default(),
             is_parallel: false,
             added: 0.0,
@@ -88,7 +94,10 @@ impl<R: Realization> ParametricFilter<R> {
 
     /// Whether a value is still moving.
     pub fn is_moving(&self) -> bool {
-        self.log_frequency.remaining() > 0 || self.gain_db.is_moving() || self.log_q.is_moving()
+        self.log_frequency.remaining() > 0
+            || self.gain_db.is_moving()
+            || self.log_q.is_moving()
+            || self.strength.is_moving()
     }
 
     /// Forgets the signal, as if silence had always come in.
@@ -108,12 +117,17 @@ impl<R: Realization> ParametricFilter<R> {
 
     /// Takes the sections and the gain of `spec`.
     fn become_spec(&mut self, spec: &FilterSpec) {
-        self.cascade = if self.is_parallel {
+        if self.is_parallel {
             self.added = db_to_gain(spec.gain_db) - 1.0;
-            design_parallel(spec, self.sample_rate)
+            self.cascade = design_parallel(spec, self.sample_rate);
+        } else if self.spec.is_partial() {
+            let partial = self.partial.take().filter(|p| p.fits(spec));
+            let partial = partial.unwrap_or_else(|| PartialPass::new(spec, self.sample_rate));
+            partial.design_into(spec, &mut self.cascade);
+            self.partial = Some(partial);
         } else {
-            design(spec, self.sample_rate)
-        };
+            design_into(spec, self.sample_rate, &mut self.cascade);
+        }
     }
 
     /// Becomes `spec` at once, whatever its type, and forgets the signal.
@@ -123,6 +137,7 @@ impl<R: Realization> ParametricFilter<R> {
         self.log_frequency = Ramp::at(self.spec.frequency_hz.log2());
         self.gain_db = Glide::at(self.spec.gain_db, self.smoothing.path);
         self.log_q = Glide::at(self.spec.q.log2(), self.smoothing.path);
+        self.strength = Glide::at(self.spec.strength, self.smoothing.path);
         let spec = self.spec;
         self.become_spec(&spec);
         self.reset();
@@ -144,6 +159,7 @@ impl<R: Realization> ParametricFilter<R> {
             .go_at(spec.frequency_hz.log2(), 1.0 / (octave * self.sample_rate));
         self.gain_db.go(spec.gain_db, gain * self.sample_rate);
         self.log_q.go(spec.q.log2(), q * self.sample_rate);
+        self.strength.go(spec.strength, gain * self.sample_rate);
     }
 
     /// Sets the gain at position 1 of a detector, in dB.
@@ -223,10 +239,9 @@ impl<R: Realization> ParametricFilter<R> {
                             ..self.spec
                         });
                     } else {
-                        self.cascade = self
-                            .gain_design
+                        self.gain_design
                             .get_or_insert_with(|| GainDesign::new(&self.spec, self.sample_rate))
-                            .at(gain_db);
+                            .design_into(gain_db, &mut self.cascade);
                     }
                     self.designed_db = gain_db;
                 }
@@ -251,15 +266,15 @@ impl<R: Realization> ParametricFilter<R> {
 
     /// One sample through all sections.
     fn tick<const C: usize>(&mut self, io: &mut [&mut [f64]; C], n: usize) {
-        let first = self.cascade.is_first_order();
+        let (first, second) = self.cascade.sections().split_at(self.cascade.first_order());
         for c in 0..C {
             let mut x = io[c][n];
-            for (section, state) in self.cascade.sections().iter().zip(&mut self.state[c]) {
-                x = if first {
-                    section.tick_first(x, state)
-                } else {
-                    section.tick(x, state)
-                };
+            let (a, b) = self.state[c].split_at_mut(first.len());
+            for (section, state) in first.iter().zip(a) {
+                x = section.tick_first(x, state);
+            }
+            for (section, state) in second.iter().zip(b) {
+                x = section.tick(x, state);
             }
             io[c][n] = if self.is_parallel { x * self.added } else { x };
         }
@@ -267,13 +282,13 @@ impl<R: Realization> ParametricFilter<R> {
 
     /// Section after section, so that the coefficients and states stay in registers.
     fn run_still<const C: usize>(&mut self, mut io: [&mut [f64]; C]) {
-        let first = self.cascade.is_first_order();
+        let first = self.cascade.first_order();
         for (i, section) in self.cascade.sections().iter().enumerate() {
             let section = *section;
             let mut states: [[f64; 2]; C] = std::array::from_fn(|c| self.state[c][i]);
             let len = io[0].len();
             let io = io.each_mut().map(|c| &mut c[..len]);
-            if first {
+            if i < first {
                 for n in 0..len {
                     for c in 0..C {
                         io[c][n] = section.tick_first(io[c][n], &mut states[c]);
@@ -305,6 +320,7 @@ impl<R: Realization> ParametricFilter<R> {
                 frequency_hz: self.log_frequency.next().exp2(),
                 gain_db: self.gain_db.next(),
                 q: self.log_q.next().exp2(),
+                strength: self.strength.next(),
                 ..self.spec
             };
             // at the end exactly the values asked for, not their logarithms' round trip
@@ -344,7 +360,7 @@ impl<R: Realization> ParametricFilter<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tonal_alloy_design::{DirectForm, FilterType, Slope, StateVariable};
+    use tonal_alloy_design::{DirectForm, FilterType, Slope, StateVariable, design};
 
     /// Compare the samples with a fresh design at every gain, including the first block
     /// after a jump or a glide. A stale shape can sound fine until gain moves again.
@@ -361,6 +377,7 @@ mod tests {
                     frequency_hz: 800.0,
                     q: 1.0,
                     gain_db: 6.0,
+                    strength: 1.0,
                 }
                 .sanitized();
                 filter.jump(spec);
@@ -381,8 +398,9 @@ mod tests {
                         let gain_db = 6.0 + position * -18.0;
                         let fresh = design::<R>(&FilterSpec { gain_db, ..spec }, fs);
                         let mut expected = 0.125;
-                        for (section, state) in fresh.sections().iter().zip(&mut states) {
-                            expected = if fresh.is_first_order() {
+                        let sections = fresh.sections().iter().zip(&mut states);
+                        for (i, (section, state)) in sections.enumerate() {
+                            expected = if i < fresh.first_order() {
                                 section.tick_first(expected, state)
                             } else {
                                 section.tick(expected, state)

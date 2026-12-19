@@ -21,6 +21,7 @@ const WEIGHTING: [FilterSpec; 2] = [
         frequency_hz: 1499.1,
         gain_db: 3.999_84,
         q: std::f64::consts::FRAC_1_SQRT_2,
+        strength: 1.0,
     },
     FilterSpec {
         kind: FilterType::HighPass,
@@ -28,6 +29,7 @@ const WEIGHTING: [FilterSpec; 2] = [
         frequency_hz: 38.135,
         gain_db: 0.0,
         q: 0.500_33,
+        strength: 1.0,
     },
 ];
 

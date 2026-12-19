@@ -114,6 +114,7 @@ fn audition(spec: FilterSpec) -> FilterSpec {
         slope,
         q,
         gain_db: 0.0,
+        strength: 1.0,
         ..spec
     }
 }

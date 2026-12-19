@@ -263,6 +263,41 @@ fn gain_scale_output_gain_and_polarity_do_what_they_say() {
 }
 
 #[test]
+fn only_the_chosen_channels_come_out() {
+    let w = TAU * 1000.0 / FS;
+    let (left, right) = (0.75, -0.25);
+    for (mode, want) in [
+        (ChannelMode::Stereo, [left, right]),
+        (ChannelMode::Left, [left, 0.0]),
+        (ChannelMode::Right, [0.0, right]),
+        (ChannelMode::Mid, [0.25, 0.25]),
+        (ChannelMode::Side, [0.5, -0.5]),
+    ] {
+        let mut eq = new();
+        eq.set_band(0, bell(1000.0, 10.0), BandState::On, ChannelMode::Stereo);
+        eq.set_output_channels(mode);
+        warm_up(&mut eq);
+        let got = measure(&mut eq, left, right, w);
+        for (got, want) in got.into_iter().zip(want) {
+            near(got, response(&bell(1000.0, 10.0), w) * want);
+        }
+        // the bypass lets everything through, and a mono signal has no parts
+        let input = noise(5, 500);
+        let mut mono = input.clone();
+        let mut plain = new();
+        plain.set_output_channels(mode);
+        plain.settle();
+        plain.process(&mut [&mut mono]);
+        assert_eq!(mono, input);
+        eq.set_bypassed(true);
+        eq.settle();
+        let (mut l, mut r) = (input.clone(), noise(6, 500));
+        eq.process(&mut [&mut l, &mut r]);
+        assert_eq!((l, r), (input, noise(6, 500)));
+    }
+}
+
+#[test]
 fn doing_nothing_changes_no_bit() {
     let input = [noise(1, 5000), noise(2, 5000)];
     for bypassed in [false, true] {
@@ -320,7 +355,7 @@ fn a_settled_equalizer_is_right_from_the_first_sample() {
 
 type Change = fn(&mut Eq);
 
-const CHANGES: [(&str, Change); 9] = [
+const CHANGES: [(&str, Change); 10] = [
     ("channel mode", |eq| {
         eq.set_band(0, bell(100.0, 12.0), BandState::On, ChannelMode::Side);
     }),
@@ -331,6 +366,7 @@ const CHANGES: [(&str, Change); 9] = [
     ("band off", |eq| {
         eq.set_band(0, bell(100.0, 12.0), BandState::Off, ChannelMode::Stereo);
     }),
+    ("only side", |eq| eq.set_output_channels(ChannelMode::Side)),
     ("parallel form", |eq| eq.set_parallel(true)),
     ("series", |eq| eq.set_parallel(false)),
     ("steeper", |eq| {

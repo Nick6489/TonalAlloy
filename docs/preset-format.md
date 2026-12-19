@@ -31,6 +31,7 @@ A preset is a text file in [JSON](https://www.json.org), encoded in UTF-8, with 
 | Output Gain | -30 to 30, in dB |
 | Gain Scale | -100 to 200, in percent |
 | Invert Polarity | Off, On |
+| Output Channels | Stereo, Left, Right, Mid, Side. Left out when it is Stereo. |
 | Parallel Form | Off, On. Tonal Alloy leaves it out when it is off, because the first versions do not know it. |
 | Lookahead | 0 to 20, in ms. The same holds for 0. |
 | Phase | Minimum, Linear. The same holds for Minimum. |
@@ -72,6 +73,7 @@ Each band:
 | Spectral Dynamics | Off, On |
 | Spectral Threshold | 0 to 24, in dB |
 | Spectral Width | 0.05 to 1, in octaves |
+| Strength | 0 to 100, in percent. For low and high passes. Tonal Alloy leaves it out at 100. |
 
 ## Rules
 
@@ -84,18 +86,16 @@ Each band:
 
 ## Presets of ZL Equalizer 2
 
-ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The settings of each band and its dynamics mean the same in both, and so do the output gain, gain scale, polarity, parallel form and lookahead. The external sidechain is one switch there, and becomes the detector source of every dynamic band.
+ZL Equalizer 2 saves its presets as `.json` files, on Windows in `%APPDATA%\ZL Audio\ZL Equalizer 2\Presets`. The same import reads them. The settings of each band and its dynamics mean the same in both, and so do the output gain, gain scale, polarity, parallel form, lookahead and output channels, and the pass scale, which is called Strength here. The external sidechain is one switch there, and becomes the detector source of every dynamic band.
 
 These have no equivalent yet. The import reports them where they change the sound:
 
 | There | Here |
 |---|---|
-| Pass scale of low pass and high pass filters | Full strength |
 | Matched and mixed phase | Minimum phase |
 | Zero phase | Linear phase at the resolution Medium. There, the phase is only corrected in full above 190 Hz. |
 | Static gain compensation | Loudness compensation, which estimates the loudness in another way |
 | Auto gain compensation | No compensation |
-| Output of only left, right, mid or side | Everything |
 
 The other settings are not taken over, and not reported: the analyzer, the window, the bypass, and the dynamics settings of bands that are not dynamic.
 

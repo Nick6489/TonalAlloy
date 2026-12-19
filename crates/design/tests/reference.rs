@@ -53,6 +53,7 @@ fn described(line: &str) -> (FilterSpec, f64) {
         frequency_hz: number(4),
         gain_db: number(5),
         q: number(6),
+        ..FilterSpec::default()
     };
     (spec, number(3))
 }
@@ -149,6 +150,40 @@ fn parallel_sections_match_the_reference() {
         assert!(d < TOLERANCE, "{spec:?} at {sample_rate} Hz: {d:e}");
     }
     println!("worst relative difference {worst:e}");
+}
+
+/// Only the responses: our sections are arranged in another way.
+#[test]
+fn partial_passes_match_the_reference() {
+    let text = include_str!("golden/partial.txt");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut worst = 0.0f64;
+    for case in lines.chunks(2) {
+        let (spec, sample_rate) = described(case[0]);
+        // the strength is where others have the gain
+        let spec = FilterSpec {
+            strength: spec.gain_db,
+            gain_db: 0.0,
+            ..spec
+        };
+        let numbers: Vec<f64> = case[1]
+            .split(' ')
+            .skip(1)
+            .map(|w| w.parse().unwrap())
+            .collect();
+        let direct: Cascade<DirectForm> = design(&spec, sample_rate);
+        let svf: Cascade<StateVariable> = design(&spec, sample_rate);
+        for (i, h) in numbers.chunks(2).enumerate() {
+            let w = PI * 2f64.powf(-0.5 * (30 - i as i32) as f64 - 0.01);
+            for ours in [direct.response(w), svf.response(w)] {
+                let off = (ours.re - h[0]).hypot(ours.im - h[1]) / h[0].hypot(h[1]).max(1e-9);
+                worst = worst.max(off);
+            }
+        }
+    }
+    println!("worst relative difference {worst:e}");
+    // measured 7.5e-8: the direct form loses digits where the poles are close to DC
+    assert!(worst < 3e-7, "{worst:e}");
 }
 
 #[test]

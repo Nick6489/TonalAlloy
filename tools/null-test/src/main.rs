@@ -109,6 +109,8 @@ struct Band {
     hz: f64,
     db: f64,
     q: f64,
+    /// Of a pass, in percent. 100 switches the pass scale off.
+    strength: f64,
     is_bypassed: bool,
     dynamics: Option<Dynamic>,
 }
@@ -125,6 +127,8 @@ struct Setup {
     scale: f64,
     lookahead_ms: f64,
     inverts: bool,
+    /// Which channels are let through, as in `MODES`.
+    through: usize,
     bypass: bool,
     /// Whether the detectors hear the sidechain.
     is_external: bool,
@@ -143,6 +147,7 @@ impl Setup {
             scale: 100.0,
             lookahead_ms: 0.0,
             inverts: false,
+            through: 0,
             bypass: false,
             is_external: false,
             block: host::BLOCK,
@@ -157,6 +162,9 @@ impl Setup {
 
     fn describe(&self) -> String {
         let mut text = format!("{} Hz, {} ch", self.rate, self.channels);
+        if self.through != 0 {
+            text += &format!(", only {}", MODES[self.through]);
+        }
         if self.lookahead_ms != 0.0 {
             text += &format!(", lookahead {} ms", self.lookahead_ms);
         }
@@ -176,6 +184,9 @@ impl Setup {
                 b.q,
                 if b.is_bypassed { " bypassed" } else { "" }
             );
+            if b.strength != 100.0 {
+                text += &format!(" {} %", b.strength);
+            }
             if let Some(d) = &b.dynamics {
                 text += &format!("\n         {d:?}");
             }
@@ -189,6 +200,7 @@ impl Setup {
             zl.choice("Filter Structure", self.structure, 6)?,
             zl.choice("Bypass", usize::from(self.bypass), 2)?,
             zl.choice("Phase Flip", usize::from(self.inverts), 2)?,
+            zl.choice("Output Stereo", self.through, 5)?,
             zl.find("Output Gain", &self.output_db.to_string())?,
             zl.find("Gain Scale", &self.scale.to_string())?,
             zl.find("Lookahead", &self.lookahead_ms.to_string())?,
@@ -204,6 +216,12 @@ impl Setup {
                 zl.find(&format!("Freq{n}"), &b.hz.to_string())?,
                 zl.find(&format!("Gain{n}"), &b.db.to_string())?,
                 zl.find(&format!("Q{n}"), &b.q.to_string())?,
+                zl.choice(
+                    &format!("Pass Scale ON{n}"),
+                    usize::from(b.strength != 100.0),
+                    2,
+                )?,
+                zl.find(&format!("Pass Scale (%){n}"), &b.strength.to_string())?,
                 zl.choice(
                     &format!("Dynamic ON{n}"),
                     usize::from(b.dynamics.is_some()),
@@ -247,6 +265,7 @@ impl Setup {
 }
 
 const INPUT_PEAK: f64 = 0.25;
+const PARTIAL_GROUP: &str = "passes at partial strength";
 const LOOKAHEAD_GROUP: &str = "dynamics with lookahead";
 
 /// Numbers that look random and are the same every time.
@@ -341,6 +360,7 @@ impl Random {
                 hz: self.log(30.0, 16_000.0, 10.0),
                 db: self.between(-9.0, 9.0, 100.0),
                 q: self.log(0.2, 6.0, 1000.0),
+                strength: 100.0,
                 is_bypassed: self.next() < 0.1,
                 dynamics: (self.next() < 0.8).then(|| self.dynamic(follows, has_rms)),
             };
@@ -376,6 +396,7 @@ impl Random {
                 hz: self.log(10.0, 160_000.0, 10.0),
                 db: self.between(-range, range, 100.0),
                 q: self.log(0.025, 25.0, 1000.0),
+                strength: 100.0,
                 is_bypassed: self.next() < 0.1,
                 dynamics: None,
             };
@@ -395,6 +416,7 @@ impl Random {
             },
             lookahead_ms: 0.0,
             inverts: self.next() < 0.5,
+            through: 0,
             bypass: false,
             is_external: false,
             block: host::BLOCK,
@@ -461,6 +483,7 @@ fn translate(zl: &HashMap<String, f64>) -> Values {
     set(OUTPUT_GAIN, "total_output_gain".into());
     set(GAIN_SCALE, "total_gain_scale".into());
     set(INVERT, "total_phase_flip".into());
+    set(OUTPUT_CHANNELS, "total_output_stereo".into());
     set(LOOKAHEAD, "total_lookahead".into());
     let structure = zl.get("total_filter_structure").copied();
     ours.set(PARALLEL, f64::from(u8::from(structure == Some(2.0))));
@@ -497,6 +520,9 @@ fn translate(zl: &HashMap<String, f64>) -> Values {
         }
         set(of_band(b, DETECTOR_SOURCE), "total_external_side".into());
         let is_on = |id: &str| zl.get(&format!("{id}{b}")).is_some_and(|v| *v > 0.5);
+        if is_on("pass_scale_on") {
+            set(of_band(b, STRENGTH), format!("pass_scale_v{b}"));
+        }
         if is_on("dynamic_on") {
             let state = if is_on("dynamic_bypass") { 1.0 } else { 2.0 };
             ours.set(of_band(b, DYNAMICS), state);
@@ -635,6 +661,7 @@ impl Both {
                 hz: 400.0,
                 db: 6.0,
                 q: 1.0,
+                strength: 100.0,
                 is_bypassed: false,
                 dynamics: None,
             },
@@ -824,6 +851,7 @@ fn run() -> Result<usize> {
                 hz: 1234.5,
                 db: -7.5,
                 q: 1.25,
+                strength: 100.0,
                 is_bypassed: false,
                 dynamics: None,
             };
@@ -841,6 +869,7 @@ fn run() -> Result<usize> {
         hz: 800.0,
         db: 6.0,
         q: 1.0,
+        strength: 100.0,
         is_bypassed: false,
         dynamics: None,
     };
@@ -894,9 +923,43 @@ fn run() -> Result<usize> {
     for q in [0.025, 25.0] {
         with(&|s| s.bands[0].1.q = q);
     }
+    for through in 1..5 {
+        with(&|s| s.through = through);
+        with(&|s| (s.through, s.inverts) = (through, true));
+        with(&|s| (s.through, s.channels) = (through, 1));
+    }
     for setup in setups.iter().filter(|_| only.is_none()) {
         let outcome = both.compare(setup, &mut random)?;
         group.add(setup, &outcome);
+    }
+    failures += group.report();
+
+    let mut group = Group::new(PARTIAL_GROUP);
+    if only.is_none_or(|o| o == PARTIAL_GROUP) {
+        let mut random = Random(77);
+        for slope in (0..7).cycle().take(210) {
+            let count = 1 + random.below(3);
+            let bands = (0..count).map(|place| {
+                let band = Band {
+                    kind: [2, 4][random.below(2)],
+                    slope: if place == 0 { slope } else { random.below(7) },
+                    mode: random.below(5),
+                    hz: random.log(10.0, 160_000.0, 10.0),
+                    q: random.log(0.1, 10.0, 1000.0),
+                    strength: random.between(0.0, 99.9, 10.0),
+                    ..plain
+                };
+                (place, band)
+            });
+            let bands = bands.collect();
+            let setup = Setup {
+                rate: RATES[random.below(5)],
+                channels: 1 + random.below(2),
+                ..Setup::of(bands)
+            };
+            let outcome = both.compare(&setup, &mut random)?;
+            group.add(&setup, &outcome);
+        }
     }
     failures += group.report();
 

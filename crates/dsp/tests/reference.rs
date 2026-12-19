@@ -51,6 +51,7 @@ fn audio_nulls_against_the_reference() {
             frequency_hz: w[i].parse().unwrap(),
             gain_db: w[i + 1].parse().unwrap(),
             q: w[i + 2].parse().unwrap(),
+            strength: 1.0,
         };
         let (from, to) = (spec(4), spec(7));
         let input = samples(case[1], "in");
