@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Only for the null test against ZL Equalizer 2, see docs/zl-parity.md.
+reference-detectors = ["tonal-alloy-dsp/reference-detectors"]
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

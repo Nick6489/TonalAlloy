@@ -390,6 +390,24 @@ The work for each segment is spread over fixed samples. 24 bands take 200 ns per
 
 Kernels that are level for half of their length and then fade were the most accurate of five shapes tried, among those without a sharp end.
 
+### False tones of fast gains
+
+A gain that moves makes sound at the sum and the difference of its frequency and that of the sound. What lies beyond half of the sample rate comes back as a tone that nobody has played. There were two reasons for such gains. The first is a fast attack and release, which follows each wave. The second also exists at slow ones: a tone near a quarter of the sample rate is sampled at its peaks for a while, and then beside them, so its level seems to go up and down.
+
+Now the detectors also calculate the point halfway between two samples, below a sample rate of 80 kHz, and the position goes through four poles at 4 kHz. The figures are the loudest false tone in dB below a pure tone of 7 to 19 kHz, at 48 kHz, far below that tone, where the ear hears it best:
+
+| Attack and release | Before | Now |
+|---|---|---|
+| 0 and 0 ms | 10 | 56 |
+| 0 and 2 ms | 25 | 48 |
+| 0.5 and 5 ms | 31 | 55 |
+| 1 and 20 ms | 43 | 66 |
+| 5 and 50 ms | 63 | 79 |
+
+Right beside the tone, where it covers them, they are still 29 to 52 dB below it. Four points instead of two would make that 36 to 52, but nearly nothing else better, and they cost more than twice as much. With two, 24 dynamic bells that all move take 2,450 ns per frame, which is 12 % of one core at 48 kHz, instead of 1,460. A filter needs no oversampling, since it makes no new tones.
+
+The price is time: at an attack of 0, the gain is at half of its way after 0.21 ms and at 90 % after 0.33. A lookahead makes up for it.
+
 ### Dynamic bands
 
 The detectors work as always, for every sample. Each segment of the output gets one gain in dB: the average of what the detector wanted during that time, weighted with the window of the segment, but half a segment late.
@@ -436,4 +454,4 @@ The compensation is only calculated when something changes. While one of 24 band
 
 The editor switches between the settings. The plugin only keeps the one that is not heard, and saves it in the same state under identifiers of its own, which older versions skip. A preset contains the one that is heard.
 
-Version 1.0 will come without an analyzer, as decided on 19 December 2026. Proposed before it: a fix for false tones when attack and release are shorter than about 1 ms, output of only left, right, mid or side, and what is missing from Phases 2 and 3. Matched phase is left out unless somebody needs it.
+Version 1.0 will come without an analyzer, as decided on 19 December 2026. Proposed before it: finding bands by frequency, and factory presets. Matched phase is left out unless somebody needs it.

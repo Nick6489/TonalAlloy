@@ -6,13 +6,15 @@
 //! own gain and its target.
 //!
 //! The reference updates levels once per block of the host. Here they are updated for every
-//! sample, so the result does not depend on the block size. It is that of the reference for
-//! blocks of one sample.
+//! sample, so the result does not depend on the block size. They also look between the samples,
+//! which the reference does not. With the feature `reference-detectors` they do not either, and the
+//! result is that of the reference for blocks of one sample.
 
 use crate::band::{Band, BandState, fade_curve};
 use crate::equalizer::ChannelMode;
 use crate::filter::CHUNK;
 use crate::smooth::{Ramp, Smoothing};
+use std::f64::consts::PI;
 use tonal_alloy_design::{FilterSpec, FilterType, Realization};
 
 /// Whether the gain of a band moves.
@@ -130,6 +132,10 @@ impl Default for Dynamics {
     }
 }
 
+/// Whether the detectors only look at the samples themselves, as those of the reference do. Only for
+/// comparing the two.
+const IS_REFERENCE: bool = cfg!(feature = "reference-detectors");
+
 /// The longest average.
 pub const MAX_RMS_MS: f64 = 40.0;
 /// The widest knee.
@@ -165,6 +171,8 @@ pub(crate) struct Detector<R> {
     follower: Follower,
     /// For both channels together, or for each on its own.
     averages: [Average; 2],
+    between: Between,
+    rounded: Rounded,
     /// The power of the whole side signal.
     total: f64,
     learned: Learned,
@@ -175,6 +183,7 @@ pub(crate) struct Detector<R> {
 impl<R: Realization> Detector<R> {
     pub(crate) fn new(sample_rate: f64, smoothing: Smoothing) -> Self {
         let settings = Dynamics::default();
+        let between = Between::new(sample_rate);
         let mut detector = Self {
             settings,
             sample_rate,
@@ -183,6 +192,8 @@ impl<R: Realization> Detector<R> {
             curve: Curve::new(0.0, MIN_KNEE_DB),
             follower: Follower::new(),
             averages: [(); 2].map(|()| Average::new(sample_rate)),
+            rounded: Rounded::new(sample_rate * between.count as f64),
+            between,
             total: 0.0,
             learned: Learned::new(sample_rate),
             engagement: Ramp::at(0.0),
@@ -228,6 +239,8 @@ impl<R: Realization> Detector<R> {
         self.filter.settle();
         self.follower.reset();
         self.averages.iter_mut().for_each(Average::reset);
+        self.between.reset();
+        self.rounded.reset();
         self.total = 0.0;
         self.learned.reset();
         self.update_curve();
@@ -244,7 +257,7 @@ impl<R: Realization> Detector<R> {
         self.filter.set_spec(settings.filter);
         self.filter.set_state(BandState::On);
         self.follower.set(
-            self.sample_rate,
+            self.sample_rate * self.between.count as f64,
             settings.attack_ms,
             settings.release_ms,
             settings.smoothness,
@@ -296,32 +309,54 @@ impl<R: Realization> Detector<R> {
         let follows_signal = self.settings.is_relative
             || matches!(self.settings.threshold, Threshold::Automatic { .. });
         let mut out = [0.0; CHUNK];
+        let link = if channels == 2 {
+            self.settings.link
+        } else {
+            Link::Sum
+        };
         for i in 0..n {
             let square = |x: &[[f64; CHUNK]; 2]| -> f64 {
                 weight * x[..channels].iter().map(|c| c[i] * c[i]).sum::<f64>()
             };
-            // each channel as if the other had the same sound
-            let [left, right] = [0, 1].map(|c| 2.0 * heard[c][i] * heard[c][i]);
-            let link = if channels == 2 {
-                self.settings.link
-            } else {
-                Link::Sum
-            };
-            let power = match link {
-                Link::Maximum => left.max(right),
-                Link::Sum | Link::Average => square(&heard),
-            };
             if follows_signal {
+                let [left, right] = [0, 1].map(|c| 2.0 * heard[c][i] * heard[c][i]);
+                let power = match link {
+                    Link::Maximum => left.max(right),
+                    Link::Sum | Link::Average => square(&heard),
+                };
                 self.follow_signal(power, square(side));
             }
-            let [first, second] = &mut self.averages;
-            let position = if link == Link::Average {
-                0.5 * (self.curve.at(first.next(left)) + self.curve.at(second.next(right)))
-            } else {
-                self.curve.at(first.next(power))
-            };
-            let engaged = fade_curve(self.engagement.next());
-            out[i] = engaged * self.follower.next(position);
+            let count = self.between.count;
+            let mut between = [[0.0; MOST]; 2];
+            for c in 0..channels {
+                between[c] = self.between.next(c, heard[c][i]);
+            }
+            // first all powers, since the average takes one value for each sample
+            let mut powers = [[0.0; MOST]; 2];
+            for k in 0..count {
+                // each channel as if the other had the same sound
+                let [left, right] = [0, 1].map(|c| 2.0 * between[c][k] * between[c][k]);
+                let both = weight * between[..channels].iter().map(|c| c[k] * c[k]).sum::<f64>();
+                powers[0][k] = match link {
+                    Link::Maximum => left.max(right),
+                    Link::Sum => both,
+                    Link::Average => left,
+                };
+                powers[1][k] = right;
+            }
+            let parts = if link == Link::Average { 2 } else { 1 };
+            for (average, powers) in self.averages.iter_mut().zip(&mut powers[..parts]) {
+                average.next(&mut powers[..count]);
+            }
+            let mut position = 0.0;
+            for k in 0..count {
+                let level = powers[..parts]
+                    .iter()
+                    .map(|p| self.curve.at(p[k]))
+                    .sum::<f64>();
+                position = self.rounded.next(self.follower.next(level / parts as f64));
+            }
+            out[i] = fade_curve(self.engagement.next()) * position;
         }
         (out, heard)
     }
@@ -436,7 +471,7 @@ impl Follower {
             if ms < 0.001 {
                 0.0
             } else {
-                (-2000.0 * std::f64::consts::PI / (sample_rate * ms)).exp()
+                (-2000.0 * PI / (sample_rate * ms)).exp()
             }
         };
         self.attack = kept(attack_ms);
@@ -460,6 +495,125 @@ impl Follower {
         let direct = toward(self.now, x, kept);
         self.now = direct + self.smoothness * (smooth - direct);
         self.now
+    }
+}
+
+/// The most points in time that are looked at for each sample.
+const MOST: usize = 2;
+/// How many samples each of them is calculated from.
+const REACH: usize = 12;
+
+/// The sound between the samples. A tone at a quarter of the sample rate is never sampled at its
+/// peaks for a while and then always, so levels of samples alone go up and down, and the gain with
+/// them: that makes tones that nobody has played. The present is half of [`REACH`] late.
+struct Between {
+    /// How many points there are for each sample, the last of which is the sample itself.
+    count: usize,
+    /// For each of the last samples, how much of it is in each point.
+    weights: [[f64; MOST]; REACH],
+    /// Twice around, so that the last samples are always in one piece. The newest comes first.
+    past: [[f64; 2 * REACH]; 2],
+    at: [usize; 2],
+}
+
+impl Between {
+    fn new(sample_rate: f64) -> Self {
+        let count = match sample_rate {
+            _ if IS_REFERENCE => 1,
+            _ if sample_rate < 80_000.0 => 2,
+            _ => 1,
+        };
+        let half = (REACH / 2) as f64;
+        let weights = std::array::from_fn(|i| {
+            std::array::from_fn(|k| {
+                let t = i as f64 - half + (k + 1) as f64 / count as f64;
+                match t {
+                    0.0 => 1.0,
+                    _ if t.fract() == 0.0 || t.abs() >= half => 0.0,
+                    // a sinc with a Kaiser window of 5
+                    _ => {
+                        let sinc = (PI * t).sin() / (PI * t);
+                        sinc * bessel(5.0 * (1.0 - (t / half).powi(2)).sqrt()) / bessel(5.0)
+                    }
+                }
+            })
+        });
+        Self {
+            count,
+            weights,
+            past: [[0.0; 2 * REACH]; 2],
+            at: [0; 2],
+        }
+    }
+
+    fn reset(&mut self) {
+        self.past = [[0.0; 2 * REACH]; 2];
+    }
+
+    fn next(&mut self, channel: usize, x: f64) -> [f64; MOST] {
+        if self.count == 1 {
+            return [x; MOST];
+        }
+        let at = (self.at[channel] + REACH - 1) % REACH;
+        self.at[channel] = at;
+        let past = &mut self.past[channel];
+        // what is not a number would stay in every sum until it is out of reach
+        let x = if x.is_finite() { x } else { 0.0 };
+        (past[at], past[at + REACH]) = (x, x);
+        let mut out = [0.0; MOST];
+        for (x, weights) in past[at..at + REACH].iter().zip(&self.weights) {
+            for (out, weight) in out.iter_mut().zip(weights) {
+                *out += x * weight;
+            }
+        }
+        out
+    }
+}
+
+/// The modified Bessel function of order 0.
+fn bessel(x: f64) -> f64 {
+    let (mut sum, mut term) = (1.0, 1.0);
+    for k in 1..30 {
+        term *= (0.5 * x / f64::from(k)).powi(2);
+        sum += term;
+    }
+    sum
+}
+
+/// Keeps the gain from moving faster than the sound can follow. A gain that moves at a frequency
+/// makes sound at the sum and the difference of the two, and what is beyond half of the sample rate
+/// comes back as another tone. Four poles without overshoot, about 0.16 ms late.
+struct Rounded {
+    kept: f64,
+    state: [f64; 4],
+}
+
+impl Rounded {
+    const HZ: f64 = 4000.0;
+
+    /// `rate` is how many points there are in a second.
+    fn new(rate: f64) -> Self {
+        Self {
+            kept: (-2.0 * PI * Self::HZ / rate).exp(),
+            state: [0.0; 4],
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = [0.0; 4];
+    }
+
+    fn next(&mut self, x: f64) -> f64 {
+        if IS_REFERENCE {
+            return x;
+        }
+        // each pole takes what the one before it had a moment ago, so that the processor can do all
+        // of them at once
+        let from = [x, self.state[0], self.state[1], self.state[2]];
+        for (state, x) in self.state.iter_mut().zip(from) {
+            *state = x + self.kept * (*state - x);
+        }
+        self.state[3]
     }
 }
 
@@ -516,10 +670,12 @@ impl Average {
         }
     }
 
-    fn next(&mut self, power: f64) -> f64 {
+    /// Mixes the average with the powers within one sample.
+    fn next(&mut self, powers: &mut [f64]) {
         if self.len == 0 {
-            return power;
+            return;
         }
+        let power = powers.iter().sum::<f64>() / powers.len() as f64;
         let power = if power.is_finite() { power } else { 0.0 };
         let all = self.past.len();
         let oldest = (self.at + all - self.len) % all;
@@ -537,7 +693,10 @@ impl Average {
             // everything that counts has come since the start
             self.sum = self.fresh;
         }
-        power * (1.0 - self.mix) + self.sum.max(0.0) / self.len as f64 * self.mix
+        let average = self.sum.max(0.0) / self.len as f64 * self.mix;
+        powers
+            .iter_mut()
+            .for_each(|p| *p = *p * (1.0 - self.mix) + average);
     }
 }
 
@@ -700,7 +859,9 @@ mod tests {
                 let power = if i < 10_000 { 1e6 * x } else { 1e-9 * x };
                 past.pop_front();
                 past.push_back(power);
-                let got = average.next(power);
+                let mut got = [power];
+                average.next(&mut got);
+                let [got] = got;
                 if i % 997 == 0 && !(10_000..14_000).contains(&i) {
                     let want = past.iter().sum::<f64>() / len as f64;
                     assert!(
@@ -715,17 +876,22 @@ mod tests {
     #[test]
     fn the_average_can_change_its_length_at_any_time() {
         let mut average = Average::new(FS);
+        let next = |average: &mut Average, power: f64| {
+            let mut powers = [power];
+            average.next(&mut powers);
+            powers[0]
+        };
         average.set(10.0, 1.0);
-        (0..1000).for_each(|_| _ = average.next(2.0));
+        (0..1000).for_each(|_| _ = next(&mut average, 2.0));
         average.set(3.0, 1.0);
-        assert!((average.next(2.0) - 2.0).abs() < 1e-12);
+        assert!((next(&mut average, 2.0) - 2.0).abs() < 1e-12);
         average.set(20.0, 1.0);
         // what was forgotten counts as silence until there is enough again
-        assert!(average.next(2.0) < 1.0);
-        let last = (0..2000).fold(0.0, |_, _| average.next(2.0));
+        assert!(next(&mut average, 2.0) < 1.0);
+        let last = (0..2000).fold(0.0, |_, _| next(&mut average, 2.0));
         assert!((last - 2.0).abs() < 1e-12);
         average.set(0.0, 1.0);
-        assert_eq!(average.next(5.0), 5.0);
+        assert_eq!(next(&mut average, 5.0), 5.0);
     }
 
     #[test]

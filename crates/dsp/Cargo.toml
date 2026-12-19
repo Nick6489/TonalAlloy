@@ -11,5 +11,9 @@ publish.workspace = true
 realfft = "3.5.0"
 tonal-alloy-design.workspace = true
 
+[features]
+# Detectors that work like those of ZL Equalizer 2, to compare the rest with it.
+reference-detectors = []
+
 [lints]
 workspace = true

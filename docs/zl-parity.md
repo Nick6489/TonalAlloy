@@ -37,7 +37,7 @@ Measured on 18 December 2026, and the parallel form, lookahead, partial strength
 
 The gain scale and RMS leave more because ZL Equalizer 2 calculates them in single precision. The mono figure comes from one low pass at 32 Hz at 192 kHz, whose poles are so close to 1 that the last digit of a coefficient shows. The other setups of that kind are near -150 dB or below.
 
-The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
+The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands. They are measured with detectors that only see the samples, see below.
 
 **Imported presets** go through the preset reader instead of taking the exact values. At worst -97 dB is left, in that same low pass, and -116 dB otherwise, because the import rounds 9.139999 back to the 9.14 that was meant. Dynamics are imported, too.
 
@@ -46,6 +46,7 @@ The dynamic setups play noise whose level jumps every 60 ms, with 1 to 6 bands.
 | What | ZL Equalizer 2 | Tonal Alloy |
 |---|---|---|
 | Relative and automatic thresholds | Updated once per block, so the result depends on the block size of the host | Updated for every sample. Equal to ZL Equalizer 2 at a block size of 1. |
+| Levels between the samples | Detectors see the samples only. The gain then moves with fast waves, and that makes tones that nobody has played: up to 9 dB below a pure tone of 19 kHz at an attack and release of 0. | Detectors look between the samples, too, and no gain moves faster than the sound can follow, see [the plan](development-plan.md). Everything else is compared with a build whose detectors work like those of ZL Equalizer 2. |
 | Spectral dynamics | None | A choice for each band |
 | Frequency, Q and gain of a dynamic band | Jump | Move like those of a static one |
 | External sidechain | One switch for all bands | A choice for each band |
@@ -76,10 +77,10 @@ On Windows, from the repository root:
 ```sh
 bash tools/reference-harness/build.sh target/reference
 cmd //c 'tools\null-test\build-zl.bat'
-cargo build --release -p tonal-alloy-plugin -p tonal-alloy-null-test
+cargo build --release -p tonal-alloy-plugin -p tonal-alloy-null-test --features tonal-alloy-plugin/reference-detectors
 target/release/tonal-alloy-null-test.exe \
   "target/reference/zlbuild/ZLEqualizer_artefacts/Release/VST3/ZL Equalizer 2.vst3" \
   target/release/tonal_alloy_plugin.dll
 ```
 
-With `--shrink` it looks for the fewest bands that still differ, and `--only "random, mono"` runs one group of random setups.
+The feature `reference-detectors` gives the detectors what ZL Equalizer 2 has. Build without it again before you use the plugin. With `--shrink` it looks for the fewest bands that still differ, and `--only "random, mono"` runs one group of random setups.

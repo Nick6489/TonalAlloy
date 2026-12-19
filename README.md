@@ -93,7 +93,7 @@ The arrow keys and Page Up and Page Down move a slider by the same amount at eve
 
 Typed frequencies are exact to 0.001 Hz.
 
-A preset file holds all bands and the output settings, and one Ctrl+Z takes an import back. Presets that ZL Equalizer 2 saved can be imported, too. The editor then says what it could not take over, such as the dynamics of a band. The [preset format](docs/preset-format.md) is plain text.
+A preset file holds all bands and the output settings, and one Ctrl+Z takes an import back. Presets that ZL Equalizer 2 saved can be imported, too. The editor then says what it could not take over, such as another phase mode. The [preset format](docs/preset-format.md) is plain text.
 
 Everything is also in the menus, and the bands have a context menu.
 

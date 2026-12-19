@@ -394,3 +394,66 @@ fn two_channels_make_one_level_as_asked() {
         }
     }
 }
+
+/// The loudest tone far below the one that plays, in dB relative to it. A gain that moves with the
+/// waves of a high tone makes its harmonics, which come back from half of the sample rate.
+#[cfg(not(feature = "reference-detectors"))]
+fn false_tone_db(hz: f64, attack_ms: f64, release_ms: f64) -> f64 {
+    const N: usize = 1 << 14;
+    let hz = (hz * N as f64 / FS).round() * FS / N as f64;
+    let spec = FilterSpec {
+        frequency_hz: hz,
+        q: 1.0,
+        gain_db: 0.0,
+        ..BELL
+    };
+    let mut eq = equalizer(
+        spec,
+        Dynamics {
+            target_db: -12.0,
+            threshold: Threshold::Manual(-16.0),
+            knee_db: 6.0,
+            attack_ms,
+            release_ms,
+            filter: FilterSpec {
+                kind: FilterType::BandPass,
+                ..spec
+            },
+            ..dynamics()
+        },
+    );
+    let tone: Vec<f64> = (0..2 * N)
+        .map(|i| 0.3 * (std::f64::consts::TAU * hz * i as f64 / FS).sin())
+        .collect();
+    let out = play(&mut eq, &tone, 64);
+    let mut out: Vec<f64> = out[N..]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let a = std::f64::consts::TAU * i as f64 / N as f64;
+            let window = 0.358_75 - 0.488_29 * a.cos() + 0.141_28 * (2.0 * a).cos()
+                - 0.011_68 * (3.0 * a).cos();
+            x * window
+        })
+        .collect();
+    let fft = realfft::RealFftPlanner::<f64>::new().plan_fft_forward(N);
+    let mut spectrum = fft.make_output_vec();
+    fft.process(&mut out, &mut spectrum).unwrap();
+    let levels: Vec<f64> = spectrum.iter().map(|c| c.norm()).collect();
+    let most = |x: &[f64]| x.iter().copied().fold(0.0, f64::max);
+    let below = (0.8 * hz * N as f64 / FS) as usize;
+    20.0 * (most(&levels[..below]) / most(&levels)).log10()
+}
+
+#[cfg(not(feature = "reference-detectors"))]
+#[test]
+fn fast_gains_make_no_false_tones() {
+    // Measured: -63, -77 and -94 dB at worst. With detectors that only see the samples, it was -10,
+    // -49 and -67
+    for (attack, release, limit) in [(0.0, 0.0, -60.0), (0.5, 5.0, -73.0), (1.0, 20.0, -90.0)] {
+        let tones = [8300.0, 11_000.0, 15_000.0, 16_300.0, 19_300.0];
+        let worst = tones.map(|hz| false_tone_db(hz, attack, release));
+        println!("{attack} and {release} ms: {worst:.0?}");
+        assert!(worst.iter().all(|db| *db < limit), "{worst:?}");
+    }
+}
