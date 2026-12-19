@@ -109,6 +109,13 @@ pub fn start() {
         let id = event.get_id();
         with(|app| app.menu(id));
     });
+    frame.on_close(|event| {
+        // now, while there still is something to free them from. When the thread ends, wxWidgets is
+        // gone, and the timer would crash the program after its last window has closed
+        drop(APP.take());
+        crate::speech::end();
+        event.skip(true);
+    });
     let timer = Timer::new(&frame);
     timer.on_tick(|_| {
         with(|app| {

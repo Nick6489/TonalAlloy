@@ -61,7 +61,16 @@ public static class Check {
         ProcessInfo pi;
         if (!CreateProcess(exe, new StringBuilder("\"" + exe + "\" " + args), IntPtr.Zero, IntPtr.Zero, false, 0,
                 IntPtr.Zero, null, ref si, out pi)) throw new System.ComponentModel.Win32Exception();
+        started[pi.pid] = pi.p;
         return Process.GetProcessById(pi.pid);
+    }
+
+    // .NET only knows the exit codes of what it has started itself
+    static readonly Dictionary<int, IntPtr> started = new Dictionary<int, IntPtr>();
+    [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    static string ExitCode(Process process) {
+        uint code;
+        return GetExitCodeProcess(started[process.Id], out code) ? "0x" + code.ToString("X") : "unknown";
     }
 
     static IntPtr Window(int process, string title) {
@@ -617,16 +626,16 @@ public static class Check {
             Until("waiting again", () => Find(root, ControlType.Edit, "Status") ?? Find(root, ControlType.Document, "Status"));
             Expect("when the plugins are gone, so are their tabs", true, log, ref failures);
             PostMessage(handle, 0x10, IntPtr.Zero, IntPtr.Zero);
-            // the program has ended as soon as it has an exit code. The libraries of Windows then take about a second to shut
-            // down here, and more on a slow machine, while nothing of ours runs any more
             var clock = Stopwatch.StartNew();
-            Until("the editor ends", () => editor.HasExited ? "" : null);
+            // a crash after the last window has closed would show nowhere else
+            var isOver = editor.WaitForExit(30000);
+            Expect("it ends without a crash, with code " + ExitCode(editor), isOver && ExitCode(editor) == "0x0", log, ref failures);
             var ended = clock.ElapsedMilliseconds;
             editor = Start(editorPath, "");
             Until("a window, opened again right away", () => (handle = Window(editor.Id, "Tonal Alloy")) != IntPtr.Zero ? "" : null);
             Expect("it ends after " + ended + " ms, and opens again after " + clock.ElapsedMilliseconds, true, log, ref failures);
             PostMessage(handle, 0x10, IntPtr.Zero, IntPtr.Zero);
-            Expect("it closes", editor.WaitForExit(60000), log, ref failures);
+            Expect("it closes", editor.WaitForExit(30000) && ExitCode(editor) == "0x0", log, ref failures);
 
             // as a host does it: the plugin is there first, and opens the editor. What is seen first is what a screen reader reads
             plugin = new Process { StartInfo = plugin.StartInfo };
@@ -652,7 +661,7 @@ public static class Check {
                     try { Dump(AutomationElement.FromHandle(w), 4, log); } catch (Exception x) { log("        " + x.Message); }
                 return true;
             }, IntPtr.Zero);
-            if (editor != null && editor.HasExited) log("        the editor has ended with code " + editor.ExitCode);
+            if (editor != null && editor.HasExited) log("        the editor has ended with code " + ExitCode(editor));
             else try { Dump(AutomationElement.FromHandle(Window(editor.Id, "Tonal Alloy")), 4, log); } catch (Exception x) { log("        " + x.Message); }
         } finally {
             try { if (!plugin.HasExited) plugin.Kill(); } catch (InvalidOperationException) { }
