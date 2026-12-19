@@ -79,6 +79,8 @@ pub fn uses_dynamic(band: &Band, field: usize) -> bool {
             KNEE => !is_automatic,
             THRESHOLD_OFFSET | KNEE_SCALE => is_automatic,
             RMS_MIX => band[RMS_LENGTH] > 0.0,
+            // one channel has nothing to combine
+            DETECTOR_LINK => band[DETECTOR_CHANNELS] == 0.0,
             DETECTOR_TYPE => !is_linked,
             DETECTOR_SLOPE => !listens_to_all,
             DETECTOR_FREQUENCY => !is_linked && !listens_to_all,
@@ -612,6 +614,9 @@ mod tests {
         assert!(manual.contains(&RELATIVE_THRESHOLD) && manual.contains(&KNEE));
         assert!(!manual.contains(&THRESHOLD) && !manual.contains(&KNEE_SCALE));
         assert!(manual.contains(&DETECTOR_Q) && manual.contains(&RMS_MIX));
+        assert!(manual.contains(&DETECTOR_LINK));
+        band[DETECTOR_CHANNELS] = 1.0;
+        assert!(!shown(&band).contains(&DETECTOR_LINK));
         band[DETECTOR_TYPE] = 3.0;
         assert!(!shown(&band).contains(&DETECTOR_SLOPE));
         band[TYPE] = 4.0;

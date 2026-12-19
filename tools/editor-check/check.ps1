@@ -360,7 +360,7 @@ public static class Check {
             Expect("with automatic thresholds no manual one is shown", !has("Threshold") && !has("Detector frequency"), log, ref failures);
             var dynamicStops = TabStops(handle);
             Expect("Tab reaches the dynamics: " + string.Join(", ", dynamicStops), dynamicStops.Contains("Slider \"Attack\"")
-                && dynamicStops.Contains("ComboBox \"Detector channels\"") && !dynamicStops.Exists(x => x.StartsWith("Pane")), log, ref failures);
+                && dynamicStops.Contains("ComboBox \"Detector channels\"") && dynamicStops.Contains("ComboBox \"Detector link\"") && !dynamicStops.Exists(x => x.StartsWith("Pane")), log, ref failures);
             Until("the movement of the gain is shown", () => Find(root, ControlType.Text, "Gain moves by -3.2 dB"));
             foreach (var k in new[] { new { shift = true, ctrl = false, what = "Detector(1)" }, new { shift = false, ctrl = true, what = "Band(1)" },
                                       new { shift = true, ctrl = true, what = "BandDynamics(1)" } })

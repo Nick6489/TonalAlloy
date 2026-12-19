@@ -270,13 +270,13 @@ const DYNAMIC_ROWS: [[usize; 11]; 2] = [
         RMS_MIX,
         DETECTOR_SOURCE,
         DETECTOR_CHANNELS,
+        DETECTOR_LINK,
         DETECTOR_FILTER,
         DETECTOR_TYPE,
         DETECTOR_SLOPE,
         DETECTOR_FREQUENCY,
         DETECTOR_Q,
         // the rest of the array
-        0,
         0,
     ],
 ];

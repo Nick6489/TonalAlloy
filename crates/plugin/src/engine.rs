@@ -5,8 +5,8 @@ use crate::params::{self, COUNT, Values, of_band, param};
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering::Relaxed};
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{
-    Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, MAX_CHANNELS,
-    Smoothing, Threshold,
+    Audition, BAND_COUNT, BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Link,
+    MAX_CHANNELS, Smoothing, Threshold,
 };
 
 const CHUNK: usize = 256;
@@ -206,6 +206,7 @@ impl Engine {
             rms_mix: value(RMS_MIX) / 100.0,
             is_external: value(DETECTOR_SOURCE) >= 0.5,
             channels: choice(&ChannelMode::ALL, value(DETECTOR_CHANNELS)),
+            link: choice(&Link::ALL, value(DETECTOR_LINK)),
             filter: FilterSpec {
                 kind,
                 slope: choice(&Slope::ALL, value(DETECTOR_SLOPE)),
@@ -288,6 +289,9 @@ mod tests {
                 plain(name.to_string()),
                 format!("{}dB/oct", &format!("{slope:?}")[2..])
             );
+        }
+        for (name, link) in names(params::DETECTOR_LINK).iter().zip(Link::ALL) {
+            assert_eq!(name.to_string(), format!("{link:?}"));
         }
         for (name, mode) in names(params::CHANNELS).iter().zip(ChannelMode::ALL) {
             assert_eq!(name.to_string(), format!("{mode:?}"));

@@ -59,6 +59,7 @@ Each band:
 | RMS Length | 0 to 40, in ms |
 | Detector Source | Internal, External |
 | Detector Channels | As Channels |
+| Detector Link | Sum, Average, Maximum |
 | Detector Filter | Own, Like Band |
 | Detector Type | Band Pass, Low Pass, High Pass, Everything |
 | Detector Slope, Detector Frequency, Detector Q | As Slope, Frequency and Q |

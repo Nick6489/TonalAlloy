@@ -51,7 +51,7 @@ pub const GAIN_SCALE: usize = 2;
 pub const INVERT: usize = 3;
 
 /// How many parameters a band has.
-pub const FIELDS: usize = 28;
+pub const FIELDS: usize = 29;
 
 const SLOPES: Range = Range::Choice(&[
     "6 dB/oct",
@@ -157,6 +157,12 @@ static BAND: [Field; FIELDS] = [
         Range::Log(0.025, 25.0),
         std::f64::consts::FRAC_1_SQRT_2,
     ),
+    field(
+        "Detector Link",
+        "",
+        Range::Choice(&["Sum", "Average", "Maximum"]),
+        0.0,
+    ),
 ];
 pub const STATE: usize = 0;
 pub const TYPE: usize = 1;
@@ -186,6 +192,7 @@ pub const DETECTOR_TYPE: usize = 24;
 pub const DETECTOR_SLOPE: usize = 25;
 pub const DETECTOR_FREQUENCY: usize = 26;
 pub const DETECTOR_Q: usize = 27;
+pub const DETECTOR_LINK: usize = 28;
 
 /// How many parameters there are.
 pub const COUNT: usize = GLOBAL.len() + BAND_COUNT * BAND.len();
@@ -466,11 +473,12 @@ mod tests {
             (89, "Band 1 Detector Slope", "6 dB/oct", "96 dB/oct"),
             (90, "Band 1 Detector Frequency", "10.00", "160000"),
             (91, "Band 1 Detector Q", "0.025", "25.000"),
+            (92, "Band 1 Detector Link", "Sum", "Maximum"),
         ]
         .map(|(id, a, b, c)| (id, a.to_string(), b.to_string(), c.to_string()));
         assert_eq!(described, expected);
-        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 27);
-        assert_eq!(param(COUNT - 1).name(), "Band 24 Detector Q");
+        assert_eq!(param(COUNT - 1).id(), 24 * 64 + 28);
+        assert_eq!(param(COUNT - 1).name(), "Band 24 Detector Link");
     }
 
     #[test]
@@ -478,7 +486,7 @@ mod tests {
         for i in 0..COUNT {
             assert_eq!(index_of(param(i).id()), Some(i));
         }
-        for id in [4, 63, 64 + 28, 25 * 64, u32::MAX] {
+        for id in [4, 63, 64 + 29, 25 * 64, u32::MAX] {
             assert_eq!(index_of(id), None);
         }
     }

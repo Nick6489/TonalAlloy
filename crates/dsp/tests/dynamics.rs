@@ -5,7 +5,7 @@
 use std::f64::consts::TAU;
 use tonal_alloy_design::{DirectForm, FilterSpec, FilterType};
 use tonal_alloy_dsp::{
-    BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Smoothing, Threshold,
+    BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Link, Smoothing, Threshold,
 };
 
 const FS: f64 = 48_000.0;
@@ -245,4 +245,48 @@ fn a_mono_track_sounds_like_the_same_sound_in_stereo() {
         .zip(&left)
         .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
     assert!(worst < 1e-12, "{worst:e}");
+}
+
+/// How far the gain moves for a steady sound of these levels on the left and right.
+fn movement(link: Link, left: f64, right: f64, rms_ms: f64) -> f64 {
+    let settings = Dynamics {
+        link,
+        rms_ms,
+        rms_mix: 1.0,
+        threshold: Threshold::Manual(-6.0),
+        knee_db: 6.0,
+        filter: FilterSpec {
+            kind: FilterType::FlatGain,
+            ..FilterSpec::default()
+        },
+        ..dynamics()
+    };
+    let mut eq = equalizer(BELL, settings);
+    let (mut l, mut r) = (vec![left; 48_000], vec![right; 48_000]);
+    eq.process(&mut [&mut l, &mut r]);
+    eq.movement(0)
+}
+
+#[test]
+fn two_channels_make_one_level_as_asked() {
+    use Link::*;
+    for rms_ms in [0.0, 10.0] {
+        let of = |link, l, r| movement(link, l, r, rms_ms);
+        let centre = of(Sum, 0.3, 0.3);
+        assert!(centre < -1.0 && centre > -17.0, "{centre}");
+        for link in [Average, Maximum] {
+            assert!((of(link, 0.3, 0.3) - centre).abs() < 1e-9, "{link:?}");
+        }
+        // the same power on one side only
+        let side = 0.3 * 2f64.sqrt();
+        assert!((of(Sum, side, 0.0) - centre).abs() < 1e-9);
+        let louder = of(Sum, side, side);
+        assert!(louder < centre);
+        assert!((of(Average, side, 0.0) - 0.5 * louder).abs() < 1e-9);
+        assert!((of(Maximum, side, 0.0) - louder).abs() < 1e-9);
+        // left and right are alike
+        for link in Link::ALL {
+            assert_eq!(of(link, 0.1, 0.4), of(link, 0.4, 0.1));
+        }
+    }
 }

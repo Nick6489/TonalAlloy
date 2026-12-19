@@ -40,6 +40,23 @@ pub enum Threshold {
     },
 }
 
+/// How a detector makes one level of two channels. Sound that is the same in both gives the same
+/// level in every way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// Their powers add up, so that it makes no difference where a sound is panned.
+    Sum,
+    /// Each moves the gain half of the way, so that panned sound moves it less.
+    Average,
+    /// The louder one counts.
+    Maximum,
+}
+
+impl Link {
+    /// Every way, in the order of the host parameter.
+    pub const ALL: [Self; 3] = [Self::Sum, Self::Average, Self::Maximum];
+}
+
 /// Everything about the dynamics of one band.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dynamics {
@@ -68,6 +85,8 @@ pub struct Dynamics {
     pub is_external: bool,
     /// What part of the side signal the detector hears.
     pub channels: ChannelMode,
+    /// What it makes of two channels.
+    pub link: Link,
     /// The filter before the detector.
     pub filter: FilterSpec,
 }
@@ -87,6 +106,7 @@ impl Default for Dynamics {
             rms_mix: 0.5,
             is_external: false,
             channels: ChannelMode::Stereo,
+            link: Link::Sum,
             filter: FilterSpec {
                 kind: FilterType::BandPass,
                 ..FilterSpec::default()
@@ -128,7 +148,8 @@ pub(crate) struct Detector<R> {
     filter: Band<R>,
     curve: Curve,
     follower: Follower,
-    average: Average,
+    /// For both channels together, or for each on its own.
+    averages: [Average; 2],
     /// The power of the whole side signal.
     total: f64,
     learned: Learned,
@@ -146,7 +167,7 @@ impl<R: Realization> Detector<R> {
             filter: Band::new(settings.filter, sample_rate, smoothing),
             curve: Curve::new(0.0, MIN_KNEE_DB),
             follower: Follower::new(),
-            average: Average::new(sample_rate),
+            averages: [(); 2].map(|()| Average::new(sample_rate)),
             total: 0.0,
             learned: Learned::new(sample_rate),
             engagement: Ramp::at(0.0),
@@ -191,7 +212,7 @@ impl<R: Realization> Detector<R> {
     fn forget(&mut self) {
         self.filter.settle();
         self.follower.reset();
-        self.average.reset();
+        self.averages.iter_mut().for_each(Average::reset);
         self.total = 0.0;
         self.learned.reset();
         self.update_curve();
@@ -213,7 +234,9 @@ impl<R: Realization> Detector<R> {
             settings.release_ms,
             settings.smoothness,
         );
-        self.average.set(settings.rms_ms, settings.rms_mix);
+        for average in &mut self.averages {
+            average.set(settings.rms_ms, settings.rms_mix);
+        }
         self.update_curve();
     }
 
@@ -262,11 +285,26 @@ impl<R: Realization> Detector<R> {
             let square = |x: &[[f64; CHUNK]; 2]| -> f64 {
                 weight * x[..channels].iter().map(|c| c[i] * c[i]).sum::<f64>()
             };
-            let power = square(&heard);
+            // each channel as if the other had the same sound
+            let [left, right] = [0, 1].map(|c| 2.0 * heard[c][i] * heard[c][i]);
+            let link = if channels == 2 {
+                self.settings.link
+            } else {
+                Link::Sum
+            };
+            let power = match link {
+                Link::Maximum => left.max(right),
+                Link::Sum | Link::Average => square(&heard),
+            };
             if follows_signal {
                 self.follow_signal(power, square(side));
             }
-            let position = self.curve.at(self.average.next(power));
+            let [first, second] = &mut self.averages;
+            let position = if link == Link::Average {
+                0.5 * (self.curve.at(first.next(left)) + self.curve.at(second.next(right)))
+            } else {
+                self.curve.at(first.next(power))
+            };
             let engaged = fade_curve(self.engagement.next());
             out[i] = engaged * self.follower.next(position);
         }

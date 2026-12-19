@@ -313,7 +313,7 @@ Phase 2 so far:
 - The plugin shell for CLAP and VST3, with a native button on Windows.
 - 24 bands with stereo, left, right, mid and side channels, output gain, gain scale, polarity and bypass. The channel groups run in the reference's order: stereo, left, right, mid, side. On a mono track every band works on the whole signal, also as in the reference.
 - Solo of one band: the part of the input it works on, filtered as in the reference. Ours fades, goes through silence to another band, and ends with the connection to the editor.
-- 676 host parameters with fixed identifiers, grouped by band, and versioned state.
+- 700 host parameters with fixed identifiers, grouped by band, and versioned state.
 
 The filter structure is not a parameter yet. All bands run in direct form, the reference's default. The parameter comes when there are more structures to choose from, because adding choices later would move the automation of existing projects.
 
@@ -347,4 +347,6 @@ A moving band is designed anew for every sample. The part of the design that onl
 - Eight kinds of solo: the range of a band, its detector, and the deltas of a band or of the whole equalizer, each with, without or only of the dynamics. For the last two a copy of the bands runs along, held at their own gain. The reference has the first two.
 - The editor shows how far the dynamics move the gain, and says it on request.
 
-Still missing from Phase 3: the parallel form, the pass scale, and other ways to link the channels of a detector.
+- Three ways to combine the channels of a detector: the sum of their powers as in the reference, the average movement, and the louder one.
+
+Still missing from Phase 3: the parallel form and the pass scale.

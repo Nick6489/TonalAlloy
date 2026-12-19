@@ -456,6 +456,7 @@ mod tests {
         assert_eq!(names(THRESHOLD_REFERENCE), "Absolute, Relative");
         assert_eq!(names(DETECTOR_SOURCE), "Internal, External");
         assert_eq!(names(DETECTOR_FILTER), "Own, Like Band");
+        assert_eq!(names(DETECTOR_LINK), "Sum, Average, Maximum");
         assert_eq!(
             names(DETECTOR_TYPE),
             "Band Pass, Low Pass, High Pass, Everything"
