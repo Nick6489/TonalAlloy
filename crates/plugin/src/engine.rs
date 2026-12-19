@@ -150,6 +150,7 @@ impl Exchange {
     }
 
     /// Frees what came back.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn collect(&self) {
         let old = {
             let mut both = self.0.lock().unwrap_or_else(PoisonError::into_inner);
