@@ -3,7 +3,7 @@
 //! `tools/null-test`; here is what must hold whatever they sound like.
 
 use std::f64::consts::TAU;
-use tonal_alloy_design::{DirectForm, FilterSpec, FilterType};
+use tonal_alloy_design::{DirectForm, FilterSpec, FilterType, Slope};
 use tonal_alloy_dsp::{
     BandState, ChannelMode, Dynamics, DynamicsState, Equalizer, Link, Smoothing, Threshold,
 };
@@ -38,7 +38,7 @@ fn dynamics() -> Dynamics {
 
 const BELL: FilterSpec = FilterSpec {
     kind: FilterType::Peak,
-    slope: tonal_alloy_design::Slope::Db12,
+    slope: Slope::Db12,
     frequency_hz: 1000.0,
     gain_db: 6.0,
     q: 1.0,
@@ -134,7 +134,7 @@ fn click_db(change: impl Fn(&mut Eq)) -> f64 {
     let mut high = Eq::new(FS, Smoothing::default());
     let pass = FilterSpec {
         kind: FilterType::HighPass,
-        slope: tonal_alloy_design::Slope::Db96,
+        slope: Slope::Db96,
         frequency_hz: 6000.0,
         ..FilterSpec::default()
     };
@@ -187,6 +187,21 @@ fn nothing_clicks_while_the_gain_is_dynamic() {
             "type",
             click_db(set(FilterSpec {
                 kind: FilterType::LowShelf,
+                ..near
+            })),
+        ),
+        (
+            "steep bell",
+            click_db(set(FilterSpec {
+                slope: Slope::Db96,
+                ..near
+            })),
+        ),
+        (
+            "steep shelf",
+            click_db(set(FilterSpec {
+                kind: FilterType::HighShelf,
+                slope: Slope::Db48,
                 ..near
             })),
         ),

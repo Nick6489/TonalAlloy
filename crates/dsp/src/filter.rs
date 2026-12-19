@@ -4,7 +4,7 @@
 //! One filter of fixed type and slope, with smoothed values.
 
 use crate::smooth::{Glide, Ramp, Smoothing};
-use tonal_alloy_design::{Cascade, FilterSpec, MAX_SECTIONS, Realization, design};
+use tonal_alloy_design::{Cascade, FilterSpec, GainDesign, MAX_SECTIONS, Realization, design};
 
 /// The most channels a filter processes together.
 pub const MAX_CHANNELS: usize = 2;
@@ -35,6 +35,7 @@ pub struct ParametricFilter<R> {
     target_db: Glide,
     /// The gain that `cascade` was designed for while it follows one.
     designed_db: f64,
+    gain_design: Option<GainDesign>,
     log_q: Glide,
     cascade: Cascade<R>,
     state: [ChannelState; MAX_CHANNELS],
@@ -58,6 +59,7 @@ impl<R: Realization> ParametricFilter<R> {
             gain_db: Glide::at(0.0, smoothing.path),
             target_db: Glide::at(0.0, smoothing.path),
             designed_db: 0.0,
+            gain_design: None,
             log_q: Glide::at(0.0, smoothing.path),
             cascade: Cascade::default(),
             state: [[[0.0; 2]; MAX_SECTIONS]; MAX_CHANNELS],
@@ -89,6 +91,7 @@ impl<R: Realization> ParametricFilter<R> {
     /// Becomes `spec` at once, whatever its type, and forgets the signal.
     pub fn jump(&mut self, spec: FilterSpec) {
         self.spec = spec.sanitized();
+        self.gain_design = None;
         self.log_frequency = Ramp::at(self.spec.frequency_hz.log2());
         self.gain_db = Glide::at(self.spec.gain_db, self.smoothing.path);
         self.log_q = Glide::at(self.spec.q.log2(), self.smoothing.path);
@@ -101,6 +104,9 @@ impl<R: Realization> ParametricFilter<R> {
     pub fn move_to(&mut self, spec: FilterSpec) {
         let spec = spec.sanitized();
         debug_assert!(!self.spec.layout_differs(&spec));
+        if self.spec.frequency_hz != spec.frequency_hz || self.spec.q != spec.q {
+            self.gain_design = None;
+        }
         self.spec = spec;
         let Smoothing {
             octave, gain, q, ..
@@ -170,20 +176,21 @@ impl<R: Realization> ParametricFilter<R> {
                 // a difference of -190 dB is not worth a design
                 if is_gliding || (gain_db - self.designed_db).abs() > 1e-9 {
                     let is_there = self.log_frequency.remaining() == 0 && !self.log_q.is_moving();
-                    let now = if is_there {
-                        FilterSpec {
-                            gain_db,
-                            ..self.spec
-                        }
+                    self.cascade = if is_there {
+                        self.gain_design
+                            .get_or_insert_with(|| GainDesign::new(&self.spec, self.sample_rate))
+                            .at(gain_db)
                     } else {
-                        FilterSpec {
-                            frequency_hz: log_frequency.exp2(),
-                            gain_db,
-                            q: log_q.exp2(),
-                            ..self.spec
-                        }
+                        design(
+                            &FilterSpec {
+                                frequency_hz: log_frequency.exp2(),
+                                gain_db,
+                                q: log_q.exp2(),
+                                ..self.spec
+                            },
+                            self.sample_rate,
+                        )
                     };
-                    self.cascade = design(&now, self.sample_rate);
                     self.designed_db = gain_db;
                 }
                 self.tick(&mut io, n);
@@ -294,5 +301,70 @@ impl<R: Realization> ParametricFilter<R> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonal_alloy_design::{DirectForm, FilterType, Slope, StateVariable};
+
+    /// Compare the samples with a fresh design at every gain, including the first block
+    /// after a jump or a glide. A stale shape can sound fine until gain moves again.
+    fn check_gain<R: Realization>() {
+        let fs = 48_000.0;
+        let mut filter =
+            ParametricFilter::<R>::new(FilterSpec::default(), fs, Smoothing::default());
+        let positions = std::array::from_fn::<_, CHUNK, _>(|i| i as f64 / CHUNK as f64);
+        for kind in FilterType::ALL.into_iter().filter(|k| k.has_gain()) {
+            for slope in Slope::ALL {
+                let mut spec = FilterSpec {
+                    kind,
+                    slope,
+                    frequency_hz: 800.0,
+                    q: 1.0,
+                    gain_db: 6.0,
+                }
+                .sanitized();
+                filter.jump(spec);
+                filter.jump_target(-12.0);
+                filter.invalidate();
+                for (frequency_hz, q) in [(800.0, 1.0), (400.0, 1.0), (400.0, 2.0)] {
+                    spec.frequency_hz = frequency_hz;
+                    spec.q = q;
+                    filter.move_to(spec);
+                    while filter.is_moving() {
+                        filter.run_between([&mut [0.0; CHUNK]], &positions);
+                    }
+                    filter.reset();
+                    let mut samples = [0.125; CHUNK];
+                    filter.run_between([&mut samples], &positions);
+                    let mut states = [[0.0; 2]; MAX_SECTIONS];
+                    for (actual, position) in samples.into_iter().zip(positions) {
+                        let gain_db = 6.0 + position * -18.0;
+                        let fresh = design::<R>(&FilterSpec { gain_db, ..spec }, fs);
+                        let mut expected = 0.125;
+                        for (section, state) in fresh.sections().iter().zip(&mut states) {
+                            expected = if fresh.is_first_order() {
+                                section.tick_first(expected, state)
+                            } else {
+                                section.tick(expected, state)
+                            };
+                        }
+                        assert_eq!(
+                            actual.to_bits(),
+                            expected.to_bits(),
+                            "{spec:?} at {gain_db}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_gain_matches_a_fresh_design_bit_for_bit() {
+        check_gain::<DirectForm>();
+        check_gain::<StateVariable>();
     }
 }

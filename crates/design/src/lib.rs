@@ -17,7 +17,7 @@ mod realize;
 mod response;
 mod spec;
 
-pub use cascade::{Cascade, MAX_SECTIONS, design, design_prototype};
+pub use cascade::{Cascade, GainDesign, MAX_SECTIONS, design, design_prototype};
 pub use map::{Factor, Factors};
 pub use prototype::AnalogSection;
 pub use realize::{DirectForm, Realization, StateVariable};

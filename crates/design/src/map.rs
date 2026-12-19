@@ -240,7 +240,7 @@ fn coordinate(x: f64) -> f64 {
 }
 
 /// A map with its damping: `(c + y)² + l c + n` for the squared response, before Q.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Shape {
     pub(crate) r: f64,
     pub(crate) s: f64,

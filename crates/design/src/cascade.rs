@@ -4,7 +4,7 @@
 // Copyright (C) 2026 zsliu98, AGPL-3.0.
 //! From a filter to its cascade of first- and second-order sections.
 
-use crate::map::{Factor, Factors, Map, NotchShape, Profile};
+use crate::map::{Factor, Factors, Map, NotchShape, Profile, Shape};
 use crate::prototype::AnalogSection;
 use crate::realize::Realization;
 use crate::response::{Complex, Response};
@@ -80,7 +80,7 @@ pub fn design_prototype(spec: &FilterSpec, sample_rate: f64) -> Cascade<AnalogSe
 }
 
 /// The side a shelf's gain is on.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Shelf {
     Low,
     High,
@@ -165,12 +165,16 @@ fn shelf_q(q: f64) -> f64 {
     (q * FRAC_1_SQRT_2).sqrt()
 }
 
+fn shelf_gain(db: f64, sections: usize) -> f64 {
+    db_to_gain(0.5 * db / sections as f64)
+}
+
 fn shelf<D: Domain>(out: &mut Sections<D>, side: Shelf, x: f64, db: f64, order: usize, q: f64) {
     if order == 1 {
         out.first_order = true;
         out.push(D::first_shelf(side, side.kind(), x, db_to_gain(0.5 * db)));
     } else {
-        let g = db_to_gain(0.5 * db / (order / 2) as f64);
+        let g = shelf_gain(db, order / 2);
         let bank = D::bank(side.kind(), x, order);
         for_each_q(order, q, |q| out.push(D::shelf(bank, side, g, q)));
     }
@@ -178,21 +182,29 @@ fn shelf<D: Domain>(out: &mut Sections<D>, side: Shelf, x: f64, db: f64, order: 
 
 /// A flat-topped bell: a shelf up at one edge and the opposite shelf at the other. An edge far
 /// outside the spectrum needs no shelf.
-fn steep_bell<D: Domain>(out: &mut Sections<D>, x: f64, fs: f64, db: f64, order: usize, q: f64) {
+fn bell_edges(x: f64, fs: f64, q: f64) -> (Option<f64>, Option<f64>) {
     const MIN_EDGE_HZ: f64 = 0.05;
     const MAX_EDGE: f64 = 16.0;
     let h = 0.5 / q;
     let scale = h + (h * h + 1.0).sqrt();
     let (low, high) = (x / scale, x * scale);
+    (
+        (low * fs > MIN_EDGE_HZ).then_some(low),
+        (high < MAX_EDGE).then_some(high),
+    )
+}
+
+fn steep_bell<D: Domain>(out: &mut Sections<D>, x: f64, fs: f64, db: f64, order: usize, q: f64) {
+    let edges = bell_edges(x, fs, q);
     let q = FRAC_1_SQRT_2;
-    match (low * fs > MIN_EDGE_HZ, high < MAX_EDGE) {
-        (true, true) => {
+    match edges {
+        (Some(low), Some(high)) => {
             shelf::<D>(out, Shelf::Low, low, -db, order, q);
             shelf::<D>(out, Shelf::Low, high, db, order, q);
         }
-        (true, false) => shelf::<D>(out, Shelf::High, low, db, order, q),
-        (false, true) => shelf::<D>(out, Shelf::Low, high, db, order, q),
-        (false, false) => out.push(D::gain(db_to_gain(db))),
+        (Some(low), None) => shelf::<D>(out, Shelf::High, low, db, order, q),
+        (None, Some(high)) => shelf::<D>(out, Shelf::Low, high, db, order, q),
+        (None, None) => out.push(D::gain(db_to_gain(db))),
     }
 }
 
@@ -245,6 +257,12 @@ struct DigitalBank {
     x: f64,
     profile: Profile,
     map: Map,
+}
+
+impl DigitalBank {
+    fn shape(self, q: f64) -> Shape {
+        self.map.damped(self.x, &self.profile, q).over_q(q)
+    }
 }
 
 impl Domain for Digital {
@@ -327,39 +345,128 @@ impl Domain for Digital {
         }
     }
 
-    fn shelf(
-        DigitalBank { x, profile, map }: DigitalBank,
-        shelf: Shelf,
-        g: f64,
-        q: f64,
-    ) -> Factors {
-        let a = map.damped(x, &profile, q).over_q(q);
-        let inv = 1.0 / g;
-        let (high, low) = (a.shelf_factor(g), a.shelf_factor(inv));
-        let (gain, numerator, denominator) = match shelf {
-            Shelf::Low => (g * g, low, high),
-            Shelf::High => (1.0, high, low),
-            Shelf::Tilt => (inv, high, low),
-        };
-        Factors::Second {
-            gain,
-            numerator,
-            denominator,
-        }
+    fn shelf(bank: DigitalBank, shelf: Shelf, g: f64, q: f64) -> Factors {
+        shelf_factors(bank.shape(q), shelf, g)
     }
 
     fn bell(x: f64, gain: f64, q: f64) -> Factors {
-        let profile = Profile::of(FilterType::Peak);
-        let a = Map::new(x, &profile, 2)
-            .damped(x, &profile, q)
-            .with_bell_floor(x)
-            .over_q(q);
-        let y = a.s - a.r;
-        Factors::Second {
-            gain: 1.0,
-            numerator: Factor::damped(y, a.l * gain, a.n * gain),
-            denominator: Factor::damped(y, a.l / gain, a.n / gain),
+        bell_factors(bell_shape(x, q), gain)
+    }
+}
+
+fn shelf_factors(a: Shape, shelf: Shelf, g: f64) -> Factors {
+    let inv = 1.0 / g;
+    let (high, low) = (a.shelf_factor(g), a.shelf_factor(inv));
+    let (gain, numerator, denominator) = match shelf {
+        Shelf::Low => (g * g, low, high),
+        Shelf::High => (1.0, high, low),
+        Shelf::Tilt => (inv, high, low),
+    };
+    Factors::Second {
+        gain,
+        numerator,
+        denominator,
+    }
+}
+
+fn bell_shape(x: f64, q: f64) -> Shape {
+    let profile = Profile::of(FilterType::Peak);
+    Map::new(x, &profile, 2)
+        .damped(x, &profile, q)
+        .with_bell_floor(x)
+        .over_q(q)
+}
+
+fn bell_factors(a: Shape, gain: f64) -> Factors {
+    let y = a.s - a.r;
+    Factors::Second {
+        gain: 1.0,
+        numerator: Factor::damped(y, a.l * gain, a.n * gain),
+        denominator: Factor::damped(y, a.l / gain, a.n / gain),
+    }
+}
+
+/// The part of a bell or shelf design that stays fixed while only gain changes.
+#[derive(Clone, Debug)]
+pub struct GainDesign {
+    shapes: [Shape; MAX_SECTIONS],
+    kind: GainKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GainKind {
+    Bell,
+    Shelf(Shelf, usize),
+    TwoEdges(usize),
+    Full(FilterSpec, f64),
+}
+
+impl GainDesign {
+    /// Prepare a sanitized filter. Rebuild when anything except gain changes.
+    pub fn new(spec: &FilterSpec, sample_rate: f64) -> Self {
+        let x = spec.frequency_hz / sample_rate;
+        let order = spec.slope.max(spec.kind.min_slope()).order();
+        let count = order / 2;
+        let mut shapes = [Shape::default(); MAX_SECTIONS];
+        let mut bank = |side: Shelf, x, q, start: usize| {
+            let bank = Digital::bank(side.kind(), x, order);
+            let mut i = start;
+            for_each_q(order, q, |q| {
+                shapes[i] = bank.shape(q);
+                i += 1;
+            });
+        };
+        let full = GainKind::Full(*spec, sample_rate);
+        let kind = match spec.kind {
+            FilterType::Peak if order == 2 => {
+                shapes[0] = bell_shape(x, spec.q);
+                GainKind::Bell
+            }
+            FilterType::Peak => match bell_edges(x, sample_rate, spec.q) {
+                (Some(low), Some(high)) => {
+                    bank(Shelf::Low, low, FRAC_1_SQRT_2, 0);
+                    bank(Shelf::Low, high, FRAC_1_SQRT_2, count);
+                    GainKind::TwoEdges(count)
+                }
+                // A missing edge needs a different arrangement. Keep the full design there.
+                _ => full,
+            },
+            FilterType::LowShelf | FilterType::HighShelf | FilterType::TiltShelf if order > 1 => {
+                let side = match spec.kind {
+                    FilterType::LowShelf => Shelf::Low,
+                    FilterType::HighShelf => Shelf::High,
+                    _ => Shelf::Tilt,
+                };
+                bank(side, x, shelf_q(spec.q), 0);
+                GainKind::Shelf(side, count)
+            }
+            _ => full,
+        };
+        Self { shapes, kind }
+    }
+
+    /// Realize the same sections as [`design`] at this gain.
+    pub fn at<R: Realization>(&self, gain_db: f64) -> Cascade<R> {
+        let mut out = Cascade::default();
+        let mut shelf = |shapes: &[Shape], side, db| {
+            let g = shelf_gain(db, shapes.len());
+            for &shape in shapes {
+                out.push(R::realize(shelf_factors(shape, side, g)));
+            }
+        };
+        match self.kind {
+            GainKind::Bell => out.push(R::realize(bell_factors(
+                self.shapes[0],
+                db_to_gain(gain_db),
+            ))),
+            GainKind::Shelf(side, n) => shelf(&self.shapes[..n], side, gain_db),
+            GainKind::TwoEdges(n) => {
+                shelf(&self.shapes[..n], Shelf::Low, -gain_db);
+                shelf(&self.shapes[n..2 * n], Shelf::Low, gain_db);
+            }
+            GainKind::Full(spec, fs) => return design(&FilterSpec { gain_db, ..spec }, fs),
         }
+        out
     }
 }
 

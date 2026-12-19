@@ -285,6 +285,23 @@ At rest the two are comparable, and each wins some cases. The last row is not fa
 
 24 bells at rest use 0.3 % of one core at 48 kHz. SIMD is not urgent for static bands.
 
+### Moving gain
+
+When frequency and Q have settled, a dynamic bell or shelf can reuse the frequency mapping and damping of each section. The gain-dependent factors and coefficients still follow the same arithmetic on every redesign. Frequency and Q glides use the full design until their last sample. Each side of a crossfade has its own cache. First-order shelves, bells with a missing edge, flat gain and flat tilt keep the full design.
+
+Release build on Windows, 48 kHz stereo, 512 frames per block. Run `cargo run --release --locked -p tonal-alloy-dsp --example bench -- dynamic`. Times are the best of five runs, in nanoseconds per stereo frame.
+
+| 24 dynamic bells | Before | With cache |
+|---|---:|---:|
+| 12 dB/oct, moving | 3401 | 1894 |
+| 12 dB/oct, moving, relative | 3985 | 2482 |
+| 12 dB/oct, detector below threshold | 726 | 726 |
+| 48 dB/oct, moving | 11355 | 4219 |
+
+The separate 24-band Q ramp benchmark took 345–358 ns/frame with the cache and 337–339 without it in paired runs. It uses the full design while Q moves.
+
+Compared with commit `a92d059`, the output was bit for bit identical over 31,030,272 DSP samples in both structures and 4,718,592 whole VST3 samples at 44.1, 48, 96 and 192 kHz. On a 100 Hz sine the peak above 6 kHz stayed at −126 dBFS when switching to a 96 dB/oct bell and −121 dBFS when switching to a 48 dB/oct high shelf. The tests compare moving gain with fresh designs and check both transitions for clicks.
+
 ## Risks
 
 | Risk | Consequence | Response |
