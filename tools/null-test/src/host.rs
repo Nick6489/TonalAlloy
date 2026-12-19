@@ -252,11 +252,9 @@ impl Module {
             controller.setComponentHandler(handler.as_ptr());
             let processor: ComPtr<IAudioProcessor> =
                 component.cast().ok_or("not an audio processor")?;
-            if processor.canProcessSampleSize(SymbolicSampleSizes_::kSample64 as int32)
-                != kResultTrue
-            {
-                return Err("no 64-bit processing".into());
-            }
+            let is_double = processor
+                .canProcessSampleSize(SymbolicSampleSizes_::kSample64 as int32)
+                == kResultTrue;
 
             let audio = MediaTypes_::kAudio as MediaType;
             let (input, output) = (
@@ -298,6 +296,7 @@ impl Module {
                 channels,
                 sample_rate,
                 block: BLOCK,
+                is_double,
                 is_active: false,
                 _keep: (application, handler),
             })
@@ -312,7 +311,7 @@ fn text(units: &[TChar]) -> String {
     String::from_utf16_lossy(&units[..end])
 }
 
-/// An instance of a plugin. Runs in double precision.
+/// An instance of a plugin. Runs in double precision if it can.
 pub struct Plugin {
     component: ComPtr<IComponent>,
     controller: ComPtr<IEditController>,
@@ -323,15 +322,50 @@ pub struct Plugin {
     sample_rate: f64,
     /// Samples per block, at most [`BLOCK`].
     pub block: usize,
+    /// Whether it processes 64 bits. Otherwise sound is converted on the way.
+    pub is_double: bool,
     is_active: bool,
     _keep: (ComPtr<IHostApplication>, ComPtr<IComponentHandler>),
 }
 
 impl Plugin {
+    fn sample_size(&self) -> int32 {
+        if self.is_double {
+            SymbolicSampleSizes_::kSample64 as int32
+        } else {
+            SymbolicSampleSizes_::kSample32 as int32
+        }
+    }
+
+    /// Sets a parameter by name, as a user would type the value, for the interface and for the
+    /// next block.
+    pub fn choose(&self, name: &str, value: &str) -> Result<(u32, f64)> {
+        let (id, normalized) = self.find(name, value)?;
+        unsafe { self.controller.setParamNormalized(id, normalized) };
+        Ok((id, normalized))
+    }
+
+    /// Every parameter with its value as the plugin writes it.
+    pub fn describe(&self) -> Vec<(String, String)> {
+        let mut all: Vec<_> = self
+            .names
+            .iter()
+            .map(|(name, id)| unsafe {
+                let mut string: String128 = std::mem::zeroed();
+                let value = self.controller.getParamNormalized(*id);
+                self.controller
+                    .getParamStringByValue(*id, value, &mut string);
+                (name.clone(), text(&string))
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
     pub fn start(&mut self) {
         let mut setup = ProcessSetup {
             processMode: ProcessModes_::kRealtime as int32,
-            symbolicSampleSize: SymbolicSampleSizes_::kSample64 as int32,
+            symbolicSampleSize: self.sample_size(),
             maxSamplesPerBlock: BLOCK as int32,
             sampleRate: self.sample_rate,
         };
@@ -399,6 +433,20 @@ impl Plugin {
             let mut to_main: Vec<*mut f64> = main.iter_mut().map(|c| c.as_mut_ptr()).collect();
             let mut to_beside: Vec<*mut f64> = beside.iter_mut().map(|c| c.as_mut_ptr()).collect();
             let mut to_result: Vec<*mut f64> = result.iter_mut().map(|c| c.as_mut_ptr()).collect();
+            let single = |all: &[Vec<f64>]| -> Vec<Vec<f32>> {
+                let one = |c: &Vec<f64>| c.iter().map(|x| *x as f32).collect();
+                all.iter().map(one).collect()
+            };
+            // the same three buffers in single precision, for plugins that know no other
+            let mut short = [single(&main), single(&beside), single(&result)];
+            if !self.is_double {
+                let pointers = [&mut to_main, &mut to_beside, &mut to_result];
+                for (pointers, buffers) in pointers.into_iter().zip(&mut short) {
+                    for (pointer, buffer) in pointers.iter_mut().zip(buffers) {
+                        *pointer = buffer.as_mut_ptr().cast();
+                    }
+                }
+            }
             let bus = |channels: &mut Vec<*mut f64>| AudioBusBuffers {
                 numChannels: channels.len() as int32,
                 silenceFlags: 0,
@@ -422,7 +470,7 @@ impl Plugin {
             context.projectTimeSamples = from as int64;
             let mut data = ProcessData {
                 processMode: ProcessModes_::kRealtime as int32,
-                symbolicSampleSize: SymbolicSampleSizes_::kSample64 as int32,
+                symbolicSampleSize: self.sample_size(),
                 numSamples: (to - from) as int32,
                 numInputs: self.buses as int32,
                 numOutputs: 1,
@@ -435,6 +483,12 @@ impl Plugin {
                 processContext: &mut context,
             };
             unsafe { self.processor.process(&mut data) };
+            if !self.is_double {
+                for (result, short) in result.iter_mut().zip(&short[2]) {
+                    let pairs = result.iter_mut().zip(short);
+                    pairs.for_each(|(r, s)| *r = f64::from(*s));
+                }
+            }
             for (c, result) in result.iter().enumerate() {
                 sound[c][from..to].copy_from_slice(result);
             }

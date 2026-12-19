@@ -8,6 +8,9 @@
 //! `--only <group>` runs one group of random setups, `--shrink` finds the fewest bands that still
 //! differ, and `--preset <file>` writes a preset as ZL Equalizer 2 saves it.
 //!
+//! `null-test --render <plugin> <state or -> <sample rate> <from> <to>` plays a file through any
+//! plugin.
+//!
 //! `null-test - <Tonal Alloy.vst3> --curves <folder>` compares with curves of Tone Trace instead.
 
 mod curves;
@@ -736,8 +739,56 @@ impl Group {
     }
 }
 
+/// Plays a file through a plugin in a saved state, or with settings from a text file with lines
+/// such as `Output Gain = 3`. The files are raw 64-bit samples: main left
+/// and right and sidechain left and right in turn, and left and right of the result.
+fn render(plugin: &Path, state: &str, rate: f64, from: &str, to: &str) -> Result<()> {
+    let module = Module::open(plugin)?;
+    let mut plugin = module.instance(rate, 2)?;
+    let mut changes = Vec::new();
+    if state.ends_with(".txt") {
+        for line in std::fs::read_to_string(state)?.lines() {
+            let (name, value) = line.split_once(" = ").ok_or("not `name = value`")?;
+            changes.push(plugin.choose(name, value)?);
+        }
+    } else if state != "-" {
+        plugin.load(std::fs::read(state)?)?;
+    }
+    plugin.start();
+    plugin.process(&mut silence(0.5, rate), &changes);
+    println!("latency {}, 64 bits {}", plugin.latency(), plugin.is_double);
+    for (name, value) in plugin.describe() {
+        println!("{name} = {value}");
+    }
+    let bytes = std::fs::read(from)?;
+    let samples: Vec<f64> = bytes
+        .as_chunks()
+        .0
+        .iter()
+        .map(|b| f64::from_le_bytes(*b))
+        .collect();
+    let channel = |c: usize| samples.iter().skip(c).step_by(4).copied().collect();
+    let mut sound = [channel(0), channel(1)];
+    let side = [channel(2), channel(3)];
+    plugin.process_with(&mut sound, Some(&side), &[]);
+    let pairs = sound[0].iter().zip(&sound[1]);
+    let bytes: Vec<u8> = pairs
+        .flat_map(|(l, r)| [*l, *r])
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    std::fs::write(to, bytes)?;
+    Ok(())
+}
+
 fn run() -> Result<usize> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, plugin, state, rate, from, to] = &arguments[..]
+        && what == "--render"
+    {
+        host::prepare();
+        render(Path::new(plugin), state, rate.parse()?, from, to)?;
+        return Ok(0);
+    }
     let option = |name: &str| {
         let at = arguments.iter().position(|a| a == name)?;
         arguments.get(at + 1).map(String::as_str)
