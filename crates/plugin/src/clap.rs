@@ -2,7 +2,7 @@
 //! The CLAP side.
 
 use crate::engine::{Engine, Movement, Solo};
-use crate::params::{BYPASS, COUNT, Values, index_of, param};
+use crate::params::{COUNT, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::params::*;
 use clack_extensions::state::{PluginState, PluginStateImpl};
@@ -337,12 +337,11 @@ impl PluginMainThreadParams for MainThread<'_> {
             return;
         }
         let p = param(index);
+        // The bypass is not marked as such: REAPER 7.86 then switches the whole effect off with it,
+        // and refuses to switch it on again when the plugin says so.
         let mut flags = ParamInfoFlags::IS_AUTOMATABLE;
         if p.steps() > 0 {
             flags |= ParamInfoFlags::IS_STEPPED | ParamInfoFlags::IS_ENUM;
-        }
-        if index == BYPASS {
-            flags |= ParamInfoFlags::IS_BYPASS;
         }
         let (min_value, max_value) = p.clap_range();
         writer.set(&ParamInfo {

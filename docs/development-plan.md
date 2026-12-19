@@ -325,7 +325,7 @@ The filter structure is not a parameter yet. All bands run in direct form, the r
 
 Conveniences such as finding bands by frequency come when the features are complete.
 
-Still missing from Phase 2: finding bands by frequency, factory presets, the editor's button on macOS, the choice of the filter structure, and use in practice over some time.
+Still missing from Phase 2: finding bands by frequency, factory presets (among them one that ducks music under two panned voices, with the detector link on Maximum), the editor's button on macOS, the choice of the filter structure, and use in practice over some time.
 
 Phase 3 so far:
 
