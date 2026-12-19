@@ -48,6 +48,8 @@ public static class Check {
         return info.focus;
     }
 
+    delegate bool ChildProc(IntPtr w, IntPtr l);
+    [DllImport("user32")] static extern bool EnumChildWindows(IntPtr p, ChildProc f, IntPtr l);
     static string Class(IntPtr w) { var s = new StringBuilder(100); GetClassName(w, s, 100); return s.ToString(); }
 
     const string Name = "TonalAlloyCheck";
@@ -620,11 +622,25 @@ public static class Check {
             var clock = Stopwatch.StartNew();
             Until("the editor ends", () => editor.HasExited ? "" : null);
             var ended = clock.ElapsedMilliseconds;
-            editor = Start(editorPath, "1");
+            editor = Start(editorPath, "");
             Until("a window, opened again right away", () => (handle = Window(editor.Id, "Tonal Alloy")) != IntPtr.Zero ? "" : null);
             Expect("it ends after " + ended + " ms, and opens again after " + clock.ElapsedMilliseconds, true, log, ref failures);
             PostMessage(handle, 0x10, IntPtr.Zero, IntPtr.Zero);
             Expect("it closes", editor.WaitForExit(60000), log, ref failures);
+
+            // as a host does it: the plugin is there first, and opens the editor. What is seen first is what a screen reader reads
+            plugin = new Process { StartInfo = plugin.StartInfo };
+            plugin.OutputDataReceived += (s, a) => { };
+            plugin.Start(); plugin.BeginOutputReadLine();
+            editor = Start(editorPath, "1");
+            Func<string, bool> sees = type => { var yes = false; EnumChildWindows(handle, (w, l) => { if (Class(w).Contains(type) && IsWindowVisible(w)) yes = true; return true; }, IntPtr.Zero); return yes; };
+            clock = Stopwatch.StartNew();
+            Until("the window for a plugin", () => (handle = Window(editor.Id, "Tonal Alloy")) != IntPtr.Zero ? "" : null);
+            var hasTabs = sees("SysTab");
+            Expect("the window comes after " + clock.ElapsedMilliseconds + " ms, with the track in it", hasTabs, log, ref failures);
+            Until("the list has the focus", () => Stop(Focus(handle)) == "List \"Bands\"" ? "" : null);
+            root = AutomationElement.FromHandle(handle);
+            Expect("and the instance asked for is shown", ((SelectionItemPattern)Find(root, ControlType.TabItem, "2: Drums").GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected, log, ref failures);
         } catch (Exception e) {
             failures++; log("FAILED  " + e.Message);
             if (editor != null && !editor.HasExited) log("        focus: " + Class(Focus(Window(editor.Id, "Tonal Alloy"))));

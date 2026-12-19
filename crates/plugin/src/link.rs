@@ -9,8 +9,8 @@
 use crate::engine::Timing;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tonal_alloy_dsp::{Audition, BAND_COUNT};
@@ -80,6 +80,8 @@ const TICK: Duration = Duration::from_millis(10);
 const REPORT: Duration = Duration::from_millis(30);
 /// The wait between two attempts to find an editor.
 const RETRY: Duration = Duration::from_secs(1);
+/// The editor has started after this long, even on a slow computer.
+const STARTS: Duration = Duration::from_secs(10);
 /// Without a block for this long, audio is not running.
 const IDLE: Duration = Duration::from_millis(500);
 
@@ -110,8 +112,8 @@ impl Link {
                     if let Ok(connection) = connect() {
                         serve(connection, &*target, instance, &stopped, &mut restart);
                     }
-                    let again = Instant::now() + RETRY;
-                    while !stopped.load(Relaxed) && Instant::now() < again {
+                    let since = Instant::now();
+                    while !stopped.load(Relaxed) && since.elapsed() < retry() {
                         restart.look(&*target);
                         sleep(TICK);
                     }
@@ -260,6 +262,19 @@ fn talk(
     Ok(())
 }
 
+/// When the user last asked for the editor in this process.
+static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long to wait before looking for the editor again. While it starts, the user waits for it.
+fn retry() -> Duration {
+    let opened = *OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+    if opened.is_some_and(|t| t.elapsed() < STARTS) {
+        TICK
+    } else {
+        RETRY
+    }
+}
+
 /// Starts the editor for an instance. If one is running already, the new one hands it the
 /// instance and ends.
 #[cfg(windows)]
@@ -283,14 +298,14 @@ pub fn open_editor(instance: u64) -> Result<(), String> {
         .arg(instance.to_string())
         .current_dir(editor.parent().unwrap_or(&editor))
         .spawn()
-        .map(drop)
-        .map_err(|e| format!("The editor could not be started: {e}"))
+        .map_err(|e| format!("The editor could not be started: {e}"))?;
+    *OPENED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicU64;
     use tonal_alloy_protocol::params::{GAIN, Values, of_band};
     use tonal_alloy_protocol::{Listener, connect_to, listen_on};

@@ -26,6 +26,8 @@ struct App {
     pages: RefCell<Vec<Tab>>,
     /// The instance to show as soon as it joins.
     wanted: Cell<Option<u64>>,
+    /// Until when the window waits for it before it comes to the front.
+    patience: Cell<Option<Instant>>,
     clipboard: Rc<Cell<Option<Band>>>,
     warned_of_version: Cell<bool>,
     /// What to say soon, and from when.
@@ -37,6 +39,16 @@ struct Tab {
     connection: u64,
     title: String,
     page: Rc<Page>,
+}
+
+impl Tab {
+    /// Tracks without a number come last, and those with the same one stay in order of arrival.
+    fn place(&self) -> u32 {
+        match self.page.track_number() {
+            0 => u32::MAX,
+            n => n,
+        }
+    }
 }
 
 thread_local! {
@@ -57,6 +69,10 @@ const ID_EXPORT: i32 = 6003;
 const ID_FIND: i32 = 6004;
 const ID_FACTORY: i32 = 6005;
 const ID_COMMANDS: i32 = 6100;
+
+/// A plugin that has just opened the editor is there long before this. If not, the user has to know
+/// that the editor runs.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// A screen reader falls silent when a dialog closes and the window comes back, so what is said
 /// about its result waits for this long.
@@ -98,6 +114,14 @@ pub fn start() {
         with(|app| {
             let pages: Vec<_> = app.pages.borrow().iter().map(|t| t.page.clone()).collect();
             pages.iter().for_each(|p| p.tick());
+            if app
+                .patience
+                .get()
+                .is_some_and(|until| until <= Instant::now())
+            {
+                // whatever there is, also if it only says that no plugin is running
+                app.come_forward();
+            }
             let text = app
                 .later
                 .borrow_mut()
@@ -115,6 +139,7 @@ pub fn start() {
         waiting,
         pages: RefCell::default(),
         wanted: Cell::default(),
+        patience: Cell::default(),
         clipboard: Rc::default(),
         warned_of_version: Cell::default(),
         later: RefCell::default(),
@@ -194,13 +219,14 @@ fn menus() -> MenuBar {
 /// Comes to the front, with an instance if one is given.
 pub fn show(instance: Option<u64>) {
     with(|app| {
-        app.frame.show(true);
-        app.frame.iconize(false);
-        app.frame.raise();
         if instance.is_some() {
             app.wanted.set(instance);
+            // a screen reader would read the window without this instance, and then another one
+            app.patience.set(Some(Instant::now() + PATIENCE));
+            app.show_wanted();
+        } else {
+            app.come_forward();
         }
-        app.show_wanted();
     });
 }
 
@@ -534,12 +560,16 @@ impl App {
                     model.track = track;
                     let page = Page::new(&self.tabs, model, edits, self.clipboard.clone());
                     let title = page.title();
-                    self.tabs.add_page(page.panel(), &title, false, None);
-                    self.pages.borrow_mut().push(Tab {
+                    let tab = Tab {
                         connection,
                         title,
                         page,
-                    });
+                    };
+                    let mut pages = self.pages.borrow_mut();
+                    let at = pages.partition_point(|t| t.place() <= tab.place());
+                    self.tabs
+                        .insert_page(at, tab.page.panel(), &tab.title, false, None);
+                    pages.insert(at, tab);
                 }
                 self.arrange();
                 self.show_wanted();
@@ -598,22 +628,22 @@ impl App {
     /// Puts the tabs in the order of the tracks and names them.
     fn arrange(&self) {
         let shown = self.current().map(|p| p.id());
-        // tracks without a number come last; the rest stays in order of arrival
-        let key = |t: &Tab| match t.page.track_number() {
-            0 => u32::MAX,
-            n => n,
-        };
-        let is_sorted = self.pages.borrow().is_sorted_by_key(key);
+        let is_sorted = self.pages.borrow().is_sorted_by_key(Tab::place);
         if !is_sorted {
-            self.pages.borrow_mut().sort_by_key(key);
-            let pages: Vec<_> = self.pages.borrow().iter().map(|t| t.page.clone()).collect();
-            for i in (0..pages.len()).rev() {
-                self.tabs.remove_page(i);
+            // the tab that is shown stays where it is, or the focus would leave it and come back, and
+            // a screen reader would read it again
+            let is_shown = |t: &Tab| Some(t.page.id()) == shown;
+            for i in (0..self.pages.borrow().len()).rev() {
+                if !is_shown(&self.pages.borrow()[i]) {
+                    self.tabs.remove_page(i);
+                }
             }
-            for page in &pages {
-                let is_shown = Some(page.id()) == shown;
-                self.tabs
-                    .add_page(page.panel(), &page.title(), is_shown, None);
+            self.pages.borrow_mut().sort_by_key(Tab::place);
+            for (i, tab) in self.pages.borrow().iter().enumerate() {
+                if !is_shown(tab) {
+                    self.tabs
+                        .insert_page(i, tab.page.panel(), &tab.page.title(), false, None);
+                }
             }
         }
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -654,9 +684,19 @@ impl App {
         if let Some(index) = index {
             self.wanted.set(None);
             self.tabs.set_selection(index);
+            if self.patience.get().is_some() {
+                self.come_forward();
+            }
             if let Some(page) = self.current() {
                 page.focus();
             }
         }
+    }
+
+    fn come_forward(&self) {
+        self.patience.set(None);
+        self.frame.show(true);
+        self.frame.iconize(false);
+        self.frame.raise();
     }
 }
