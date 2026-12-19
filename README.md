@@ -124,6 +124,16 @@ To match the sound of one recording to another, use [Tone Trace](https://github.
 
 [What matches ZL Equalizer 2](docs/zl-parity.md) lists what was compared and what differs. The [development plan](docs/development-plan.md) explains how it works, what was measured and what comes next.
 
+### JAWS
+
+With JAWS, Up Arrow and Down Arrow on a slider speak the value before the key. Left, Right, Page Up and Page Down speak the right one. JAWS reads its own memory of the slider there before it is up to date, which a program cannot change. NVDA is not affected. A small script in [jaws](jaws) fixes it, for this editor only:
+
+1. Copy `Tonal Alloy Editor.jss` to your JAWS settings: `%APPDATA%\Freedom Scientific\JAWS\<version>\Settings\<language>`, for example `2027\Settings\enu`.
+2. Start JAWS and the editor, press Insert+0 to open the script, and Ctrl+S to compile it.
+3. Switch to another program and back.
+
+To remove it, delete the files named `Tonal Alloy Editor` from that folder. If JAWS takes a key that the editor needs, press Insert+3 before it.
+
 ## Dynamic bands
 
 Ctrl+T, or the Dynamics box after Channels, makes a band dynamic. While the sound is quiet, the band has its own gain. When it gets louder than the threshold, the gain moves to the **target gain**, and it stops there. There is no ratio: a target below the gain turns loud sound down, and a target above it turns it up.
