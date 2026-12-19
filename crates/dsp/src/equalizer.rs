@@ -243,7 +243,7 @@ impl<R: Realization> Equalizer<R> {
     }
 
     /// The same with an external side signal for the detectors that want one: none, one or two
-    /// channels. Without one they listen to the input.
+    /// channels. Without one they hear silence.
     ///
     /// # Panics
     /// If there are more than two channels or the lengths of any differ.
@@ -279,12 +279,14 @@ impl<R: Realization> Equalizer<R> {
             }
             let is_heard = self.slots.iter().any(|s| !s.detector.is_idle());
             let mut external = None;
-            if is_heard && !side.is_empty() {
+            if is_heard {
+                // without an external signal it is silent. Falling back to the input would let
+                // every band react to the music, and nobody would know why
                 let mut sound = [[0.0; CHUNK]; 2];
                 for (sound, side) in sound.iter_mut().zip(side) {
                     sound[..n].copy_from_slice(&side[start..start + n]);
                 }
-                external = Some(Side::new(sound, side.len(), n));
+                external = Some(Side::new(sound, side.len().max(1), n));
             }
             let inner = is_heard.then(|| {
                 let mut sound = [[0.0; CHUNK]; 2];

@@ -99,7 +99,7 @@ The window only shows settings that do something at the moment.
 | Attack, Release | How long nearly all of the way takes, up and back |
 | Smoothness | 0 % follows every peak down at once, 100 % is rounder and holds longer |
 | RMS length, RMS mix | Measure an average as well as the peaks. 0 ms is off. |
-| Detector source | What the band listens to: the track, or the sidechain input. In REAPER, the sidechain is on the plugin's input channels 3 and 4. |
+| Detector source | What the band listens to: the track, or the sidechain input. In REAPER, the sidechain is on the plugin's input channels 3 and 4. If nothing is connected, the detector hears silence, and Shift+F6 lets you check. |
 | Detector channels | Which part of that |
 | Detector link | What two channels count together. Sum makes no difference where a sound is panned, Average moves the gain less for panned sound, and with Maximum the louder side counts. Centered sound is the same for all three. |
 | Detector filter | Like Band listens to what the band works on. Own has a type, frequency and Q of its own. |

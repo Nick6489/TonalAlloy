@@ -81,7 +81,8 @@ pub struct Dynamics {
     pub rms_ms: f64,
     /// How much of the level is the average, from 0 to 1.
     pub rms_mix: f64,
-    /// Whether the detector hears the external side signal, if there is one.
+    /// Whether the detector hears the external side signal instead of the input. If there is none,
+    /// it hears silence.
     pub is_external: bool,
     /// What part of the side signal the detector hears.
     pub channels: ChannelMode,

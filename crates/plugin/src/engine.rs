@@ -357,8 +357,8 @@ mod tests {
             assert!((level(Some(0.5), pieces) - low).abs() < 1e-3, "{pieces}");
         }
         assert!((level(Some(0.0), 3) - 1.0).abs() < 1e-9);
-        // without a sidechain it hears the track
-        assert!((level(None, 3) - low).abs() < 1e-3);
+        // without a sidechain it hears nothing, least of all the track
+        assert!((level(None, 3) - 1.0).abs() < 1e-9);
     }
 
     /// From a saved state to the sound, in both sample formats.

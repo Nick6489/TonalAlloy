@@ -304,7 +304,9 @@ impl PluginAudioPortsImpl for MainThread<'_> {
                 id: ClapId::new(1),
                 name: b"Sidechain",
                 channel_count: 2,
-                flags: AudioPortFlags::SUPPORTS_64BITS,
+                // the same as for the main port: REAPER 7.86 ignores all ports but the main one
+                // if they differ in what they say about 64 bits
+                flags: AudioPortFlags::SUPPORTS_64BITS | AudioPortFlags::PREFERS_64BITS,
                 port_type: Some(AudioPortType::STEREO),
                 in_place_pair: None,
             });
