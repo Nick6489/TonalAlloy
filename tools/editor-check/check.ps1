@@ -615,7 +615,16 @@ public static class Check {
             Until("waiting again", () => Find(root, ControlType.Edit, "Status") ?? Find(root, ControlType.Document, "Status"));
             Expect("when the plugins are gone, so are their tabs", true, log, ref failures);
             PostMessage(handle, 0x10, IntPtr.Zero, IntPtr.Zero);
-            Expect("it closes", editor.WaitForExit(5000), log, ref failures);
+            // the program has ended as soon as it has an exit code. The libraries of Windows then take about a second to shut
+            // down here, and more on a slow machine, while nothing of ours runs any more
+            var clock = Stopwatch.StartNew();
+            Until("the editor ends", () => editor.HasExited ? "" : null);
+            var ended = clock.ElapsedMilliseconds;
+            editor = Start(editorPath, "1");
+            Until("a window, opened again right away", () => (handle = Window(editor.Id, "Tonal Alloy")) != IntPtr.Zero ? "" : null);
+            Expect("it ends after " + ended + " ms, and opens again after " + clock.ElapsedMilliseconds, true, log, ref failures);
+            PostMessage(handle, 0x10, IntPtr.Zero, IntPtr.Zero);
+            Expect("it closes", editor.WaitForExit(60000), log, ref failures);
         } catch (Exception e) {
             failures++; log("FAILED  " + e.Message);
             if (editor != null && !editor.HasExited) log("        focus: " + Class(Focus(Window(editor.Id, "Tonal Alloy"))));
