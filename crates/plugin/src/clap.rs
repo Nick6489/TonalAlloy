@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The CLAP side.
 
-use crate::engine::{Engine, Latency, Level, Movement, Solo};
-use crate::params::{COUNT, Values, index_of, param};
+use crate::engine::{Engine, Latency, Level, Movement, Solo, Spare};
+use crate::params::{COUNT, Other, Values, index_of, param};
 use clack_extensions::audio_ports::*;
 use clack_extensions::latency::{HostLatency, PluginLatency, PluginLatencyImpl};
 use clack_extensions::params::*;
@@ -44,6 +44,7 @@ struct Core {
     solo: Solo,
     movement: Movement,
     level: Level,
+    other: Spare,
     latency: Latency,
 }
 
@@ -105,6 +106,7 @@ impl DefaultPluginFactory for Shell {
                 solo: Solo::default(),
                 movement: Movement::default(),
                 level: Level::default(),
+                other: Spare::default(),
                 latency: Latency::default(),
             }),
             host,
@@ -407,7 +409,8 @@ impl PluginMainThreadParams for MainThread<'_> {
 
 impl PluginStateImpl for MainThread<'_> {
     fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
-        output.write_all(&self.shared.core.values.save())?;
+        let core = &self.shared.core;
+        output.write_all(&core.other.save(&core.values))?;
         Ok(())
     }
 
@@ -417,6 +420,7 @@ impl PluginStateImpl for MainThread<'_> {
         if !self.shared.core.values.load(&state) {
             return Err(PluginError::Message("not a Tonal Alloy state"));
         }
+        self.shared.core.other.set(Other::load(&state));
         // the host reads the values again only when told to
         if let Some(params) = self.host.get_extension::<HostParams>() {
             params.rescan(&self.host, ParamRescanFlags::VALUES);
@@ -495,6 +499,12 @@ mod gui {
         }
         fn loudness(&self) -> Loudness {
             self.core.level.get()
+        }
+        fn other(&self) -> Option<Other> {
+            self.core.other.get()
+        }
+        fn set_other(&self, other: Option<Other>) {
+            self.core.other.set(other);
         }
 
         fn edit(&self, edit: Edit) {

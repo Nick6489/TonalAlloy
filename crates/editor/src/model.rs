@@ -121,13 +121,13 @@ pub struct Instance {
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// The other of the settings A and B, once there is one.
-    other: Option<Other>,
+    other: Option<Unheard>,
     /// Whether the present setting is B.
     pub is_b: bool,
 }
 
 /// A setting that is not heard at the moment.
-struct Other {
+struct Unheard {
     values: Values,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -218,7 +218,7 @@ impl Instance {
     /// Goes to the other setting, with its own undo. The first time it is a copy of this one. The
     /// bypass of the equalizer belongs to neither. Returns the parameters that are different now.
     pub fn switch(&mut self) -> Vec<usize> {
-        let mut other = self.other.take().unwrap_or(Other {
+        let mut other = self.other.take().unwrap_or(Unheard {
             values: self.values,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -227,12 +227,33 @@ impl Instance {
         self.is_b = !self.is_b;
         let before = self.values;
         let changed = self.replace(other.values);
-        self.other = Some(Other {
+        self.other = Some(Unheard {
             values: before,
             undo: std::mem::replace(&mut self.undo, other.undo),
             redo: std::mem::replace(&mut self.redo, other.redo),
         });
         changed
+    }
+
+    /// The other setting, for the plugin to save.
+    pub fn other(&self) -> Option<Other> {
+        self.other.as_ref().map(|other| Other {
+            is_a: self.is_b,
+            values: Box::new(other.values),
+        })
+    }
+
+    /// Takes over the other setting from the plugin.
+    pub fn set_other(&mut self, other: Option<Other>) {
+        if other == self.other() {
+            return;
+        }
+        self.is_b = other.as_ref().is_some_and(|o| o.is_a);
+        self.other = other.map(|other| Unheard {
+            values: *other.values,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        });
     }
 
     /// Makes the other setting equal to this one. It can be undone there.
@@ -563,6 +584,17 @@ mod tests {
         assert!(i.switch().is_empty());
         assert_eq!(i.undo().unwrap().0, "Copy from A");
         assert_eq!(i.values[OUTPUT_GAIN], -3.0);
+        // another editor goes on where this one was
+        let mut again = Instance::new(1);
+        again.values = i.values;
+        again.set_other(i.other());
+        assert_eq!(again.letter(false), "B");
+        assert_eq!(again.other(), i.other());
+        assert_eq!(again.switch(), [OUTPUT_GAIN]);
+        assert_eq!((again.letter(false), again.values[OUTPUT_GAIN]), ("A", 3.0));
+        // a project without one
+        again.set_other(None);
+        assert_eq!((again.letter(false), again.other()), ("A", None));
     }
 
     #[test]

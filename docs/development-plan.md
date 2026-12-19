@@ -414,6 +414,6 @@ The estimate takes 64 frequencies from 20 Hz to 20 kHz, the same power in every 
 
 The compensation is only calculated when something changes. While one of 24 bands moves with every block of 64 frames it adds 64 ns per frame, and a measurement adds 14. In REAPER 7.86, both formats measured a band of 6 and one of -9 dB to three decimals.
 
-The second setting lives in the editor and is not saved with the project.
+The editor switches between the settings. The plugin only keeps the one that is not heard, and saves it in the same state under identifiers of its own, which older versions skip. A preset contains the one that is heard.
 
 Version 1.0 will come without an analyzer, as decided on 19 December 2026. Proposed before it: spectral dynamics, a fix for false tones when attack and release are shorter than about 1 ms, output of only left, right, mid or side, and what is missing from Phases 2 and 3. Matched phase is left out unless somebody needs it.

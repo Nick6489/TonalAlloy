@@ -444,6 +444,55 @@ impl Values {
     }
 }
 
+/// The other of the settings A and B: the one that is not heard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Other {
+    /// Whether it is A, so that B is heard.
+    pub is_a: bool,
+    /// The plain value of every parameter.
+    pub values: Box<[f64; COUNT]>,
+}
+
+/// Added to the identifiers of the other setting in a saved state. Versions that do not know it skip
+/// what they find there.
+const OTHER: u32 = 1 << 24;
+/// Says which one it is.
+const OTHER_IS_A: u32 = 1 << 25;
+
+impl Other {
+    /// Adds it to a saved state.
+    pub fn save(&self, state: &mut Vec<u8>) {
+        let mut add = |id: u32, value: f64| {
+            state.extend(id.to_le_bytes());
+            state.extend(value.to_le_bytes());
+        };
+        add(OTHER_IS_A, f64::from(u8::from(self.is_a)));
+        for i in 0..COUNT {
+            add(param(i).id() | OTHER, self.values[i]);
+        }
+    }
+
+    /// Finds it in a saved state, if there is one.
+    pub fn load(state: &[u8]) -> Option<Self> {
+        let (head, rest) = state.split_at_checked(8)?;
+        if head[..4] != MAGIC || rest.len() % 12 != 0 {
+            return None;
+        }
+        let mut is_a = None;
+        let mut values = Box::new(std::array::from_fn(|i| param(i).field.default));
+        for pair in rest.as_chunks::<12>().0 {
+            let [a, b, c, d, value @ ..] = *pair;
+            let (id, value) = (u32::from_le_bytes([a, b, c, d]), f64::from_le_bytes(value));
+            if id == OTHER_IS_A {
+                is_a = Some(value >= 0.5);
+            } else if let Some(i) = id.checked_sub(OTHER).and_then(index_of) {
+                values[i] = param(i).legal(value);
+            }
+        }
+        is_a.map(|is_a| Self { is_a, values })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,6 +601,35 @@ mod tests {
         assert_eq!(gain.parse("NaN"), None);
         assert_eq!(gain.format(-0.001), "0.00");
         assert_eq!(param(of_band(2, TYPE)).parse("high pass"), Some(4.0));
+    }
+
+    #[test]
+    fn the_other_setting_is_saved_beside_the_heard_one() {
+        let heard = Values::default();
+        heard.set(OUTPUT_GAIN, 3.0);
+        let mut state = heard.save();
+        assert_eq!(Other::load(&state), None);
+        let mut values = Box::new(std::array::from_fn(|i| param(i).field.default));
+        values[OUTPUT_GAIN] = -7.123_456_789;
+        values[of_band(23, STATE)] = 2.0;
+        for is_a in [false, true] {
+            let other = Other {
+                is_a,
+                values: values.clone(),
+            };
+            let mut state = state.clone();
+            other.save(&mut state);
+            assert_eq!(Other::load(&state), Some(other));
+            // and what does not know of it reads the heard one
+            let again = Values::default();
+            assert!(again.load(&state));
+            assert_eq!(again.get(OUTPUT_GAIN), 3.0);
+            assert_eq!(again.get(of_band(23, STATE)), 0.0);
+        }
+        // garbage is no setting
+        state.extend([1, 2, 3]);
+        assert_eq!(Other::load(&state), None);
+        assert_eq!(Other::load(b"TALO"), None);
     }
 
     #[test]

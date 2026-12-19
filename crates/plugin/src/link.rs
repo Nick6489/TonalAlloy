@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tonal_alloy_dsp::{Audition, BAND_COUNT};
-use tonal_alloy_protocol::params::{COUNT, param};
+use tonal_alloy_protocol::params::{COUNT, Other, param};
 use tonal_alloy_protocol::{Connection, Edit, Loudness, Message, PROTOCOL, Track, connect};
 
 /// What the link needs of a plugin, from a thread of its own.
@@ -33,6 +33,10 @@ pub trait Target: Send + Sync + 'static {
     fn measure(&self, is_on: bool);
     /// What is known of the loudness.
     fn loudness(&self) -> Loudness;
+    /// The setting that is not heard.
+    fn other(&self) -> Option<Other>;
+    /// Keeps another one.
+    fn set_other(&self, other: Option<Other>);
     /// Passes an edit to the host.
     fn edit(&self, edit: Edit);
     /// The timing that the settings ask for, if it is not the one the plugin runs with.
@@ -172,6 +176,8 @@ fn talk(
     let mut sent = [None; COUNT];
     let mut sent_movement = [0.0; BAND_COUNT];
     let mut sent_loudness = Loudness::default();
+    // as both sides know it
+    let mut shared_other = None;
     let mut blocks = target.blocks();
     let mut last_block: Option<Instant> = None;
     let mut next_report = Instant::now();
@@ -182,6 +188,10 @@ fn talk(
                 Message::Welcome { protocol } => is_welcome = protocol == PROTOCOL,
                 Message::Solo(what) if is_welcome => target.solo(what),
                 Message::Measure(is_on) if is_welcome => target.measure(is_on),
+                Message::Other(other) if is_welcome => {
+                    shared_other.clone_from(&other);
+                    target.set_other(other);
+                }
                 Message::Edit(edit) if is_welcome => {
                     match edit {
                         Edit::Begin { id } => held.push(id),
@@ -233,6 +243,11 @@ fn talk(
             if loudness != sent_loudness {
                 sent_loudness = loudness;
                 connection.send(&Message::Loudness(loudness));
+            }
+            let other = target.other();
+            if other != shared_other {
+                connection.send(&Message::Other(other.clone()));
+                shared_other = other;
             }
             let track = target.track();
             if sent_track.as_ref() != Some(&track) {
@@ -289,6 +304,7 @@ mod tests {
         solo: Mutex<Option<Audition>>,
         movement: Mutex<f64>,
         loudness: Mutex<Loudness>,
+        other: Mutex<Option<Other>>,
         new_timing: Mutex<Option<Timing>>,
         restarts: AtomicU64,
     }
@@ -318,6 +334,12 @@ mod tests {
         }
         fn loudness(&self) -> Loudness {
             *self.loudness.lock().unwrap()
+        }
+        fn other(&self) -> Option<Other> {
+            self.other.lock().unwrap().clone()
+        }
+        fn set_other(&self, other: Option<Other>) {
+            *self.other.lock().unwrap() = other;
         }
         fn edit(&self, edit: Edit) {
             self.edits.lock().unwrap().push(edit);
@@ -373,10 +395,11 @@ mod tests {
     }
 
     /// Accepts the instance as the editor does, and waits for its first values.
-    fn welcome(listener: &Listener) -> (Connection, u64, Vec<(u32, f64)>) {
+    fn welcome(listener: &Listener) -> (Connection, u64, Vec<(u32, f64)>, Option<Other>) {
         let mut c = listener.accept().unwrap();
         let mut instance = 0;
         let mut all = None;
+        let mut other = None;
         until("no values", || {
             for m in c.poll().unwrap() {
                 match m {
@@ -385,6 +408,7 @@ mod tests {
                         c.send(&Message::Welcome { protocol: PROTOCOL });
                     }
                     Message::Values(v) => all = Some(v),
+                    Message::Other(o) => other = o,
                     // the last of the first report
                     Message::Track(_) => return Some(()),
                     other => panic!("{other:?}"),
@@ -392,7 +416,7 @@ mod tests {
             }
             None
         });
-        (c, instance, all.unwrap())
+        (c, instance, all.unwrap(), other)
     }
 
     #[test]
@@ -402,7 +426,8 @@ mod tests {
         let plugin = Arc::new(Plugin::default());
         let link = Link::with(plugin.clone(), move || connect_to(&name)).unwrap();
 
-        let (mut editor, instance, all) = welcome(&listener);
+        let (mut editor, instance, all, other) = welcome(&listener);
+        assert!(other.is_none());
         assert_eq!(instance, link.instance());
         assert_eq!(all.len(), COUNT);
 
@@ -433,6 +458,27 @@ mod tests {
                 editor.poll().unwrap().contains(&wanted).then_some(())
             });
         }
+
+        // the other setting goes both ways, and is not sent back to where it came from
+        let setting = |is_a| {
+            Some(Other {
+                is_a,
+                values: Box::new([0.5; COUNT]),
+            })
+        };
+        editor.send(&Message::Other(setting(true)));
+        until("no other setting", || {
+            // too long to go through at once
+            assert!(editor.poll().unwrap().is_empty());
+            (*plugin.other.lock().unwrap() == setting(true)).then_some(())
+        });
+        // the host loads another state
+        *plugin.other.lock().unwrap() = setting(false);
+        until("no news", || {
+            let all = editor.poll().unwrap();
+            assert!(!all.contains(&Message::Other(setting(true))));
+            all.contains(&Message::Other(setting(false))).then_some(())
+        });
 
         // the loudness is measured on request
         editor.send(&Message::Measure(true));
@@ -475,7 +521,8 @@ mod tests {
         });
 
         // a new editor gets everything again, from the same instance
-        let (_editor, again, all) = welcome(&listener);
+        let (_editor, again, all, other) = welcome(&listener);
+        assert!(other == setting(false));
         assert_eq!(again, instance);
         assert_eq!(all.len(), COUNT);
 

@@ -402,11 +402,11 @@ public static class Check {
             Until("the match is undone", () => said("Drums: Output Gain = 0.00") ? "" : null);
             Expect("the loudness is matched, and undone", true, log, ref failures);
             PostMessage(handle, 0x111, (IntPtr)switchSides, IntPtr.Zero);
-            Until("setting B", () => side() == "B" && Rows(root).Count == 2 ? "" : null);
+            Until("setting B", () => side() == "B" && Rows(root).Count == 2 && said("Drums: keeps A") ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)6104, IntPtr.Zero); // Add Band
             Until("a band in B", () => Rows(root).Count == 3 ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)switchSides, IntPtr.Zero);
-            Until("A without it", () => side() == "A" && Rows(root).Count == 2 ? "" : null);
+            Until("A without it", () => side() == "A" && Rows(root).Count == 2 && said("Drums: keeps B") ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)switchSides, IntPtr.Zero);
             Until("B with it", () => side() == "B" && Rows(root).Count == 3 ? "" : null);
             PostMessage(handle, 0x111, (IntPtr)6100, IntPtr.Zero); // Undo

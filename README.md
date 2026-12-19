@@ -130,7 +130,7 @@ Louder sound seems better, also when it is not. These three help against that, a
 
 **A and B** are two settings of the whole equalizer. F8 goes to the other one, and so does the box Setting A or B. The first time, B is a copy of A, so you can go on from there. Each has an undo of its own. Shift+F8 copies the present setting to the other one, where Ctrl+Z takes that back. The bypass of the equalizer belongs to neither. If the two differ in phase, resolution or lookahead, the sound pauses when you switch.
 
-The project saves the setting that you hear. The other one is lost when you close the editor, so export it as a preset if you want to keep it.
+The project saves both. A preset contains the one that you hear.
 
 Loudness is measured as in ITU-R BS.1770, the basis of LUFS.
 

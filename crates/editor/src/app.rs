@@ -422,6 +422,7 @@ impl App {
                 instance,
                 track,
                 values,
+                other,
                 edits,
             } => {
                 // a plugin that lost the connection and came back keeps its tab
@@ -434,10 +435,12 @@ impl App {
                 if let Some(page) = known {
                     page.reconnect(edits);
                     page.receive(&values);
+                    page.receive_other(other);
                     page.set_track(track);
                 } else {
                     let mut model = Instance::new(instance);
                     model.receive(&values);
+                    model.set_other(other);
                     model.track = track;
                     let page = Page::new(&self.tabs, model, edits, self.clipboard.clone());
                     let title = page.title();
@@ -470,6 +473,11 @@ impl App {
             Event::Loudness(loudness) => {
                 if let Some(page) = self.page_of(connection) {
                     page.receive_loudness(loudness);
+                }
+            }
+            Event::Other(other) => {
+                if let Some(page) = self.page_of(connection) {
+                    page.receive_other(other);
                 }
             }
             Event::OtherVersion => {

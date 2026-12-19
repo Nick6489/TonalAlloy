@@ -81,6 +81,10 @@ fn run(instance: u64, track: &Track) -> std::io::Result<()> {
                         seconds,
                     }));
                 }
+                Message::Other(Some(other)) => {
+                    let letter = if other.is_a { "A" } else { "B" };
+                    println!("{}: keeps {letter}", track.name);
+                }
                 Message::Solo(what) => match what {
                     Some(what) => println!("{}: solo {what:?}", track.name),
                     None => println!("{}: no solo", track.name),

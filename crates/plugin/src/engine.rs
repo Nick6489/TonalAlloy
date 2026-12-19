@@ -10,6 +10,7 @@ use tonal_alloy_dsp::{
     Link, MAX_CHANNELS, Smoothing, Threshold,
 };
 use tonal_alloy_protocol::Loudness;
+use tonal_alloy_protocol::params::Other;
 
 const CHUNK: usize = 256;
 
@@ -43,6 +44,34 @@ impl Movement {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn get(&self, band: usize) -> f64 {
         f64::from(f32::from_bits(self.0[band].load(Relaxed)))
+    }
+}
+
+/// The setting that is not heard. It is only kept, to be saved with the project.
+#[derive(Default)]
+pub struct Spare(Mutex<Option<Other>>);
+
+impl Spare {
+    pub fn set(&self, other: Option<Other>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = other;
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn get(&self) -> Option<Other> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The state to save, with the values that are heard.
+    pub fn save(&self, values: &Values) -> Vec<u8> {
+        let mut state = values.save();
+        let other = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(other) = &*other {
+            other.save(&mut state);
+        }
+        state
     }
 }
 

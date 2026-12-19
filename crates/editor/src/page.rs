@@ -884,6 +884,17 @@ impl Page {
         self.show_compensation();
     }
 
+    pub fn receive_other(&self, other: Option<Other>) {
+        self.model.borrow_mut().set_other(other);
+        self.show_all(true);
+    }
+
+    /// Has the plugin save the setting that is not heard.
+    fn tell_other(&self) {
+        let other = self.model.borrow().other();
+        let _ = self.edits.borrow().send(Message::Other(other));
+    }
+
     fn show_compensation(&self) {
         let (is_on, db) = {
             let model = self.model.borrow();
@@ -944,6 +955,7 @@ impl Page {
         let row = |band: Option<usize>| band.map(|b| self.model.borrow().describe(b));
         let before = row(band);
         let changed = self.model.borrow_mut().switch();
+        self.tell_other();
         let is_there = band.is_some_and(|b| self.model.borrow().bands().contains(&b));
         if !is_there || row(band) != before {
             // the list keeps the row with the focus as it was read
@@ -1259,8 +1271,9 @@ impl Page {
             Command::Switch => return self.switch(),
             Command::CopyToOther => {
                 self.let_go(true);
-                let mut model = self.model.borrow_mut();
-                model.copy_to_other();
+                self.model.borrow_mut().copy_to_other();
+                self.tell_other();
+                let model = self.model.borrow();
                 let (this, other) = (model.letter(false), model.letter(true));
                 return say(&format!("{this} copied to {other}"));
             }

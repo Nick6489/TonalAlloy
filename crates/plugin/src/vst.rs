@@ -8,8 +8,8 @@
 //! this file rely on.
 #![allow(non_snake_case, clippy::undocumented_unsafe_blocks)]
 
-use crate::engine::{Engine, Exchange, Latency, Level, Movement, Solo, Timing};
-use crate::params::{BYPASS, COUNT, Param, Values, index_of, param};
+use crate::engine::{Engine, Exchange, Latency, Level, Movement, Solo, Spare, Timing};
+use crate::params::{BYPASS, COUNT, Other, Param, Values, index_of, param};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
@@ -44,6 +44,7 @@ struct Shared {
     solo: Solo,
     movement: Movement,
     level: Level,
+    other: Spare,
     latency: Latency,
     /// The lookahead and the phase for the audio thread. REAPER 7.86 asks for a new latency, but
     /// does not restart the plugin for it as other hosts do, so both have to change while the sound
@@ -244,11 +245,12 @@ impl IComponentTrait for Component {
             return kResultFalse;
         }
         self.shared.shown.load(&state);
+        self.shared.other.set(Other::load(&state));
         kResultOk
     }
 
     unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
-        unsafe { write_all(stream, &self.shared.values.save()) }
+        unsafe { write_all(stream, &self.shared.other.save(&self.shared.values)) }
     }
 }
 
@@ -787,6 +789,12 @@ mod view {
         }
         fn loudness(&self) -> tonal_alloy_protocol::Loudness {
             self.level.get()
+        }
+        fn other(&self) -> Option<Other> {
+            self.other.get()
+        }
+        fn set_other(&self, other: Option<Other>) {
+            self.other.set(other);
         }
 
         fn edit(&self, edit: Edit) {

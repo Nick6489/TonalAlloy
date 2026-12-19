@@ -7,10 +7,11 @@
 //! The frame, [`Message::Hello`], [`Message::Welcome`] and [`Message::Alive`] never change, so that two programs of
 //! different versions can always tell each other that they do not match.
 
+use crate::params::{COUNT, Other};
 use tonal_alloy_dsp::Audition;
 
 /// The version of everything after the welcome. Both sides must have the same.
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
 
 /// The longest frame anybody sends. Anything longer is not one of ours.
 const MAX_FRAME: usize = 1 << 16;
@@ -89,6 +90,9 @@ pub enum Message {
     Measure(bool),
     /// From the plugin, whenever it changes.
     Loudness(Loudness),
+    /// From either side: the setting that is not heard, if there is one. The plugin only keeps it, to
+    /// save it with the project.
+    Other(Option<Other>),
     /// From either side after a silence. Means nothing, and is never passed on.
     Alive,
 }
@@ -125,6 +129,16 @@ impl Message {
                 }
             }
             Self::Alive => out.push(7),
+            Self::Other(other) => {
+                out.push(12);
+                if let Some(other) = other {
+                    out.push(u8::from(other.is_a));
+                    other
+                        .values
+                        .iter()
+                        .for_each(|x| out.extend(x.to_le_bytes()));
+                }
+            }
             Self::Measure(is_on) => out.extend([10, u8::from(*is_on)]),
             Self::Loudness(l) => {
                 out.push(11);
@@ -208,6 +222,15 @@ impl Message {
             7 => Self::Alive,
             8 => Self::Solo(Audition::from_code(u16::from_le_bytes(take(rest)?))),
             10 => Self::Measure(take::<1>(rest)? != [0]),
+            12 if rest.is_empty() => Self::Other(None),
+            12 => {
+                let is_a = take::<1>(rest)? != [0];
+                let mut values = Box::new([0.0; COUNT]);
+                for x in values.iter_mut() {
+                    *x = f64::from_le_bytes(take(rest)?);
+                }
+                Self::Other(Some(Other { is_a, values }))
+            }
             11 => {
                 let mut next = || Some(f64::from_le_bytes(take(rest)?));
                 Self::Loudness(Loudness {
@@ -273,6 +296,11 @@ mod tests {
             Message::Solo(Some(Audition::BandDynamics(23))),
             Message::Solo(Some(Audition::AllStatic)),
             Message::Movement(vec![(3, -2.5)]),
+            Message::Other(None),
+            Message::Other(Some(Other {
+                is_a: true,
+                values: Box::new(std::array::from_fn(|i| i as f64 / 7.0)),
+            })),
             Message::Measure(true),
             Message::Measure(false),
             Message::Loudness(Loudness {

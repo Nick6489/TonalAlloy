@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 use std::thread::sleep;
 use std::time::Duration;
+use tonal_alloy_protocol::params::Other;
 use tonal_alloy_protocol::{Connection, Loudness, Message, PROTOCOL, Track, listen};
 use wx_utils::post_to_ui;
 
@@ -17,6 +18,7 @@ pub enum Event {
         instance: u64,
         track: Track,
         values: Vec<(u32, f64)>,
+        other: Option<Other>,
         edits: Sender<Message>,
     },
     Track(Track),
@@ -24,6 +26,8 @@ pub enum Event {
     /// Gains that dynamics have moved, by band.
     Movement(Vec<(u32, f64)>),
     Loudness(Loudness),
+    /// The setting that is not heard, from a project that was loaded.
+    Other(Option<Other>),
     /// The plugin has another version and cannot be shown.
     OtherVersion,
     Left,
@@ -60,6 +64,7 @@ fn talk(connection: &mut Connection, post: &dyn Fn(Event)) -> std::io::Result<()
     let mut sender = Some(sender);
     let mut instance = 0;
     let mut first_values = Vec::new();
+    let mut first_other = None;
     loop {
         for message in connection.poll()? {
             match message {
@@ -76,6 +81,8 @@ fn talk(connection: &mut Connection, post: &dyn Fn(Event)) -> std::io::Result<()
                 }
                 Message::Values(values) if sender.is_some() => first_values.extend(values),
                 Message::Values(values) => post(Event::Values(values)),
+                Message::Other(other) if sender.is_some() => first_other = other,
+                Message::Other(other) => post(Event::Other(other)),
                 Message::Movement(moved) => post(Event::Movement(moved)),
                 Message::Loudness(loudness) => post(Event::Loudness(loudness)),
                 // the track comes last in the first report, and decides the place of the tab
@@ -84,6 +91,7 @@ fn talk(connection: &mut Connection, post: &dyn Fn(Event)) -> std::io::Result<()
                         instance,
                         track,
                         values: std::mem::take(&mut first_values),
+                        other: first_other.take(),
                         edits,
                     },
                     None => Event::Track(track),
