@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Bands in linear phase: the same curve as otherwise, without turning any phase.
 //!
-//! The input is cut into overlapping segments that fade into each other. Each one is filtered by a
-//! symmetric kernel through a fast Fourier transform, long enough that nothing wraps around, and
-//! the results are added up. While the bands rest this is one exact filter. When they change, the
-//! segments fade from the old curve to the new one, so nothing needs to be smoothed.
+//! The output is put together from short segments that fade into each other. Each one is the sound
+//! around it, filtered by a symmetric kernel through a fast Fourier transform, with enough sound on
+//! both sides that nothing wraps around. While the bands rest this is one exact filter. When they
+//! change, the segments fade from the old curve to the new one, so nothing needs to be smoothed.
 //!
 //! The gain of a dynamic band is the same for a whole segment: what its detector wanted during that
-//! time, weighted like the sound. It is not late, but fast movements become rounder, and begin
-//! before the sound that causes them.
+//! time, weighted like the segment, but half a segment late. So a gain hardly moves before the sound
+//! that moves it. And because a filter is chosen by when the sound comes out, and not by when it
+//! goes in, what a kernel rings before a hit still comes from the curve before the hit.
 //!
 //! The curves have no phase, so the order of the bands does not matter except between left or right
 //! and mid or side. All of them together are one real 2 by 2 matrix for each frequency.
@@ -95,8 +96,10 @@ struct Stage {
     fixed_taken: Drawn,
     fixed_known: Drawn,
     fixed: Vec<f64>,
-    /// Where the detectors were during the newest segment, like `recent`.
+    /// Where the detectors were, as far back as the segment being worked on and its lag, from
+    /// `newest_position` on around the end.
     positions: Vec<Vec<f64>>,
+    newest_position: usize,
     /// Where they were on average during the segment being worked on.
     position: [f64; BAND_COUNT],
     is_new: bool,
@@ -108,11 +111,11 @@ struct Stage {
     gains: [Vec<f64>; 4],
     /// Whether both channels have the first of these, and nothing crosses over.
     is_single: bool,
-    /// The newest segment of the input, from `newest` on around the end.
+    /// The newest input, enough for one segment of the output, from `newest` on around the end.
     recent: [Vec<f64>; 2],
     newest: usize,
-    /// The segment being worked on, with its fades.
-    segment: [Vec<f64>; 2],
+    /// The same for the segment being worked on, in order.
+    block: [Vec<f64>; 2],
     spectra: [Vec<Complex<f64>>; 2],
     /// The sum of the filtered segments, from `at` on around the end.
     sum: [Vec<f64>; 2],
@@ -122,6 +125,8 @@ struct Stage {
     /// Samples since the last segment.
     time: usize,
     slot: usize,
+    /// Whether the segment being worked on is not for this stage.
+    skips: bool,
     channels: usize,
     short: Vec<Complex<f64>>,
     long: Vec<Complex<f64>>,
@@ -130,14 +135,29 @@ struct Stage {
     scratch: Vec<Complex<f64>>,
 }
 
-const fn segment_of(half: usize) -> usize {
-    half / 4
+/// The length of a segment. Short ones let dynamic bands move fast, and cost more: one transform of
+/// the whole kernel for each.
+const fn segment_of(half: usize, sample_rate: f64) -> usize {
+    let shortest = 512 * LinearPhase::rate_factor(sample_rate);
+    let segment = if half / 8 > shortest {
+        half / 8
+    } else {
+        shortest
+    };
+    if segment < half / 4 {
+        segment
+    } else {
+        half / 4
+    }
 }
 
 impl Stage {
     fn new(half: usize, sample_rate: f64) -> Self {
-        let segment = segment_of(half);
+        let segment = segment_of(half, sample_rate);
         let hop = segment / 2;
+        // With half a segment, a gain has moved by 5 % at most when the sound comes that moves it.
+        // Without, it would be up to 60 %
+        let lag = segment / 2;
         let len = 2 * half + segment;
         let mut planner = RealFftPlanner::new();
         let to_kernel = planner.plan_fft_inverse(2 * half);
@@ -178,22 +198,26 @@ impl Stage {
             fixed_taken: None,
             fixed_known: None,
             fixed: vec![1.0; half + 1],
-            positions: (0..BAND_COUNT).map(|_| zeros(segment)).collect(),
+            positions: (0..BAND_COUNT)
+                .map(|_| zeros(half + segment + lag))
+                .collect(),
+            newest_position: 0,
             position: [0.0; BAND_COUNT],
             is_new: true,
             groups: std::array::from_fn(|_| zeros(half + 1)),
             matrix: std::array::from_fn(|_| zeros(half + 1)),
             gains: std::array::from_fn(|_| zeros(bins)),
             is_single: true,
-            recent: std::array::from_fn(|_| zeros(segment)),
+            recent: std::array::from_fn(|_| zeros(len)),
             newest: 0,
-            segment: std::array::from_fn(|_| zeros(segment)),
+            block: std::array::from_fn(|_| zeros(len)),
             spectra: std::array::from_fn(|_| vec![Complex::default(); bins]),
-            sum: std::array::from_fn(|_| zeros(len + hop)),
+            sum: std::array::from_fn(|_| zeros(segment + hop)),
             at: 0,
             to: 0,
             time: 0,
             slot: 0,
+            skips: false,
             channels: 0,
             short: vec![Complex::default(); half + 1],
             long: vec![Complex::default(); bins],
@@ -205,7 +229,7 @@ impl Stage {
 
     /// Forgets the sound. The curves stay.
     fn reset(&mut self) {
-        for x in self.recent.iter_mut().chain(&mut self.segment) {
+        for x in self.recent.iter_mut().chain(&mut self.block) {
             x.fill(0.0);
         }
         self.sum.iter_mut().for_each(|x| x.fill(0.0));
@@ -214,6 +238,8 @@ impl Stage {
         // a kernel may have been half done
         self.is_new = true;
         (self.at, self.to, self.newest, self.time, self.slot) = (0, 0, 0, 0, 0);
+        self.newest_position = 0;
+        self.skips = false;
     }
 
     /// Goes on as `other`, which has the same size, without allocating.
@@ -228,10 +254,11 @@ impl Stage {
         copy(&mut self.matrix, &other.matrix);
         copy(&mut self.gains, &other.gains);
         copy(&mut self.recent, &other.recent);
-        copy(&mut self.segment, &other.segment);
+        copy(&mut self.block, &other.block);
         copy(&mut self.sum, &other.sum);
         copy(&mut self.positions, &other.positions);
         self.position = other.position;
+        self.newest_position = other.newest_position;
         for (to, from) in self.spectra.iter_mut().zip(&other.spectra) {
             to.copy_from_slice(from);
         }
@@ -269,6 +296,7 @@ impl Stage {
             let count = (next - self.time)
                 .min(n - done)
                 .min(self.recent[0].len() - self.newest)
+                .min(self.positions[0].len() - self.newest_position)
                 .min(size - self.at);
             for (c, io) in io.iter_mut().enumerate() {
                 let io = &mut io[done..done + count];
@@ -286,7 +314,8 @@ impl Stage {
             }
             for (band, asked) in self.asked.iter().enumerate() {
                 if asked.is_some_and(|a| a.target_db.is_some()) {
-                    let to = &mut self.positions[band][self.newest..self.newest + count];
+                    let at = self.newest_position;
+                    let to = &mut self.positions[band][at..at + count];
                     match positions(band) {
                         Some(from) => to.copy_from_slice(&from[done..done + count]),
                         None => to.fill(0.0),
@@ -296,6 +325,7 @@ impl Stage {
             done += count;
             self.time += count;
             self.newest = (self.newest + count) % self.recent[0].len();
+            self.newest_position = (self.newest_position + count) % self.positions[0].len();
             self.at = (self.at + count) % size;
             if self.time == self.hop {
                 self.take_segment();
@@ -308,14 +338,13 @@ impl Stage {
         self.to = (self.at + self.hop) % self.sum[0].len();
         for c in 0..self.channels {
             let (late, early) = self.recent[c].split_at(self.newest);
-            let sound = early.iter().chain(late);
-            for ((to, x), w) in self.segment[c].iter_mut().zip(sound).zip(&self.window) {
-                *to = x * w;
-            }
+            let (start, end) = self.block[c].split_at_mut(early.len());
+            start.copy_from_slice(early);
+            end.copy_from_slice(late);
         }
         for (band, asked) in self.asked.iter().enumerate() {
             if asked.is_some_and(|a| a.target_db.is_some()) {
-                let (late, early) = self.positions[band].split_at(self.newest);
+                let (late, early) = self.positions[band].split_at(self.newest_position);
                 let weighted = early.iter().chain(late).zip(&self.window);
                 // the weights of a segment add up to one hop
                 self.position[band] = weighted.map(|(p, w)| p * w).sum::<f64>() / self.hop as f64;
@@ -350,6 +379,7 @@ impl Stage {
 
     fn work_on(&mut self, slot: usize) {
         if slot == 0 {
+            self.skips = false;
             self.take_settings();
         }
         if slot < FIXED {
@@ -393,7 +423,7 @@ impl Stage {
             if channel < self.channels {
                 self.analyze(channel);
             }
-        } else if slot < OUTPUTS + self.channels {
+        } else if slot < OUTPUTS + self.channels && !self.skips {
             self.render(slot - OUTPUTS);
         }
     }
@@ -489,10 +519,7 @@ impl Stage {
     }
 
     fn analyze(&mut self, channel: usize) {
-        self.work.fill(0.0);
-        let segment = &self.segment[channel];
-        // half a kernel further, for what comes before the segment
-        self.work[self.half..self.half + segment.len()].copy_from_slice(segment);
+        self.work.copy_from_slice(&self.block[channel]);
         let result = self.forward.process_with_scratch(
             &mut self.work,
             &mut self.spectra[channel],
@@ -519,8 +546,10 @@ impl Stage {
                 .process_with_scratch(&mut self.long, &mut self.work, &mut self.scratch);
         debug_assert!(result.is_ok());
         let (start, end) = self.sum[channel].split_at_mut(self.to);
-        for (sum, x) in end.iter_mut().chain(start).zip(&self.work) {
-            *sum += x;
+        // the rest has wrapped around
+        let segment = self.work[self.half..].iter().zip(&self.window);
+        for (sum, (x, w)) in end.iter_mut().chain(start).zip(segment) {
+            *sum += x * w;
         }
     }
 }
@@ -552,7 +581,7 @@ fn draw(
 /// Everything that linear phase needs, for one length of its kernels. It takes some megabytes and
 /// milliseconds to make, so that is nothing for an audio thread.
 pub struct LinearPhase {
-    half: usize,
+    latency: usize,
     main: Stage,
     /// The same once more, for a solo that needs another curve or another input.
     aside: Stage,
@@ -571,9 +600,9 @@ impl LinearPhase {
     /// If `half` is something else.
     pub fn new(half: usize, sample_rate: f64) -> Self {
         assert!(half.is_power_of_two() && half >= 512, "{half} samples");
-        let latency = Self::latency_of(half);
+        let latency = Self::latency_of(half, sample_rate);
         Self {
-            half,
+            latency,
             main: Stage::new(half, sample_rate),
             aside: Stage::new(half, sample_rate),
             aside_role: None,
@@ -583,13 +612,24 @@ impl LinearPhase {
     }
 
     /// The latency in samples: half a kernel, a segment, and the time to work on it.
-    pub const fn latency_of(half: usize) -> usize {
-        half + segment_of(half) + segment_of(half) / 2
+    pub const fn latency_of(half: usize, sample_rate: f64) -> usize {
+        let segment = segment_of(half, sample_rate);
+        half + segment + segment / 2
+    }
+
+    /// How much longer everything has to be than at 48 kHz, to take about the same time.
+    pub const fn rate_factor(sample_rate: f64) -> usize {
+        match sample_rate {
+            r if r < 70_000.0 => 1,
+            r if r < 140_000.0 => 2,
+            r if r < 280_000.0 => 4,
+            _ => 8,
+        }
     }
 
     /// The latency in samples.
     pub fn latency(&self) -> usize {
-        Self::latency_of(self.half)
+        self.latency
     }
 
     pub(crate) fn settle(&mut self) {
@@ -623,9 +663,14 @@ impl LinearPhase {
                 self.aside.copy_from(&self.main);
                 self.aside.role = Role::Held;
             }
+            // the same sound comes in, but what comes out is another one. It fades in with the next
+            // segment that is made for it
             Some(role) => {
+                self.aside.copy_from(&self.main);
                 self.aside.role = role;
-                self.aside.reset();
+                self.aside.is_new = true;
+                self.aside.sum.iter_mut().for_each(|x| x.fill(0.0));
+                self.aside.skips = self.aside.slot > 0;
             }
             None => {}
         }

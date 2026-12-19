@@ -14,7 +14,7 @@ Tonal Alloy will be a parametric and dynamic equalizer plugin for mixing, master
 - Changes of frequency, gain, Q, type, slope and bypass without audible clicks.
 - Gentle bells and shelves side by side instead of one after the other, if you want that.
 - Dynamic bands: the gain of any bell, shelf, tilt or flat gain follows the level of the sound, or of a sidechain.
-- Linear phase, if you want it, in four resolutions. For dynamic bands it is an experiment.
+- Linear phase, if you want it, in four resolutions, also for dynamic bands.
 - No latency, unless you ask for linear phase or a lookahead.
 - 64-bit processing that never clips.
 - An editor with a tab for every instance, named after its track, and one list of all bands. It is made of native controls and is fully usable with the keyboard and a screen reader.
@@ -126,39 +126,34 @@ The Linear phase resolution box appears with it. A higher one is exact down to l
 | Resolution | Latency at 48 kHz | Bell of 6 dB, Q 1, error at most | The same with Q 4 |
 |---|---|---|---|
 | Low | 2,816 samples, 59 ms | 0.1 dB at 50 Hz | 0.8 dB at 100 Hz, 0.1 dB at 200 Hz |
-| Medium | 5,632 samples, 117 ms | 0.05 dB at 30 Hz | 0.7 dB at 50 Hz, 0.1 dB at 100 Hz |
-| High | 11,264 samples, 235 ms | exact at 30 Hz | 0.4 dB at 30 Hz, 0.1 dB at 50 Hz |
-| Very High | 22,528 samples, 469 ms | exact at 30 Hz | 0.04 dB at 30 Hz |
+| Medium | 4,864 samples, 101 ms | 0.05 dB at 30 Hz | 0.7 dB at 50 Hz, 0.1 dB at 100 Hz |
+| High | 9,728 samples, 203 ms | exact at 30 Hz | 0.4 dB at 30 Hz, 0.1 dB at 50 Hz |
+| Very High | 19,456 samples, 405 ms | exact at 30 Hz | 0.04 dB at 30 Hz |
 
 Things to know:
 
-- Bands with dynamics stay in minimum phase, and come before the others, unless you switch on the experiment below.
+- Bands with dynamics stay in minimum phase, and come before the others, unless you switch on linear phase for them, see below.
 - A notch is not infinitely deep. With Q 1 at 1 kHz it takes away 48 dB at Medium, and 6 dB more with each step up. Remove hum in minimum phase.
 - An all pass does nothing, because all it does is turn the phase.
 - There is no parallel form in linear phase.
 - Switching the phase or the resolution makes the sound pause for as long as the new latency. Neither can be automated.
 
-### Linear phase for dynamic bands: an experiment
+### Linear phase for dynamic bands
 
-The check box Linear phase for dynamic bands (experimental) appears after the resolution. It is off at first. With it, dynamic bands turn no phase, either. It may still change, or go away again.
+The check box Linear phase for dynamic bands appears after the resolution. It is off at first. With it, dynamic bands turn no phase, either.
 
-The gain can no longer follow the sound sample by sample. It moves in short pieces that fade into each other, so fast movements become rounder, and begin a little before the sound that causes them. This is when a gain starts to move and has gone 90 % of the way, in ms after the sound becomes loud:
+The gain can then no longer follow the sound sample by sample. It moves in short pieces that fade into each other, a little later than in minimum phase. This is when a gain has gone 10 % and 90 % of the way, in ms after the sound becomes loud:
 
 | Phase | Attack 1 ms | Attack 10 ms | Attack 50 ms |
 |---|---|---|---|
-| Minimum | 0 to 0.4 | 0 to 4 | 1 to 18 |
-| Linear, Low | -2 to 4 | -1 to 6 | 0 to 18 |
-| Linear, Medium | -5 to 9 | -5 to 10 | -3 to 20 |
-| Linear, High | -12 to 18 | -12 to 18 | -10 to 22 |
-| Linear, Very High | -30 to 20 | -25 to 21 | -11 to 45 |
+| Minimum | 0 and 0.4 | 0 and 4 | 1 and 18 |
+| Linear, Low or Medium | 3 and 9 | 4 and 12 | 5 and 24 |
+| Linear, High | 6 and 20 | 6 and 21 | 7 and 31 |
+| Linear, Very High | 9 and 39 | 10 and 40 | 11 and 43 |
 
-So use Low for drums and other fast sounds, where it is exact enough for the frequencies you work on. With an attack of 50 ms or more, Low and Medium come close to minimum phase. What to listen for:
+So use Low or Medium for drums and other fast sounds. To turn down the very beginning of a hit, add about 5 ms of lookahead, which brings the gain back to where it would be in minimum phase.
 
-- **The attack of drums.** Turned down by a dynamic band, it is softer than in minimum phase, because the gain is already on its way.
-- **The moment before a hit.** A band with a high Q at low frequencies swells up softly before it. Static bands in linear phase do the same, and a dynamic one does it no more than they do.
-- **Sound that goes on under the hits,** such as a chord. It dips slightly before each hit and not with it.
-
-The solo of the dynamics, Ctrl+Shift+F6, makes all of this easier to hear.
+The gain does not run ahead of the sound, and a dynamic band does not swell up before a hit as a static band in linear phase does: in our measurements it stays at least 25 dB quieter there.
 
 ## Parallel form
 

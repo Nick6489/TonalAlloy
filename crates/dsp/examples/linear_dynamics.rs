@@ -107,9 +107,13 @@ const HITS: usize = 5;
 
 /// Hits half a second apart, the first after half a second of silence.
 fn hits(one: impl Fn(f64, &mut Noise) -> f64) -> Vec<f64> {
+    hits_from(HIT, one)
+}
+
+fn hits_from(first: usize, one: impl Fn(f64, &mut Noise) -> f64) -> Vec<f64> {
     let mut noise = Noise(7);
     (0..HIT * (HITS + 1))
-        .map(|i| match i.checked_sub(HIT) {
+        .map(|i| match i.checked_sub(first) {
             None => 0.0,
             Some(i) => one((i % HIT) as f64 / FS, &mut noise),
         })
@@ -127,20 +131,29 @@ fn snare(t: f64, noise: &mut Noise) -> f64 {
 }
 
 /// The loudest sample from 200 to 1 ms before the first hit, in dB below the loudest of all.
-fn before(sound: &[f64]) -> f64 {
+fn before(sound: &[f64], first: usize) -> f64 {
     let peak = |x: &[f64]| x.iter().fold(1e-12f64, |m, x| m.max(x.abs()));
-    20.0 * (peak(&sound[HIT - 9600..HIT - 48]) / peak(sound)).log10()
+    20.0 * (peak(&sound[first - 9600..first - 48]) / peak(sound)).log10()
 }
 
 fn swell() {
-    println!("\nThe loudest sound before a hit, in dB below the hit. The band goes from 0 dB to:");
     println!(
-        "{:34}{:>9}{:>9}{:>9}{:>9}",
+        "\nThe loudest sound before a hit, in dB below the hit, for the worst of 8 places of the"
+    );
+    println!("hit among the segments. The band goes from 0 dB to:");
+    println!(
+        "{:34}{:>10}{:>10}{:>10}{:>10}",
         "", "low", "medium", "high", "very high"
     );
-    let drum = hits(|t, _| kick(t));
-    let noisy = hits(snare);
-    for (name, sound, hz, q, db) in [
+    let places = (0..8).map(|i| HIT + 137 * i);
+    let drum: Vec<_> = places
+        .clone()
+        .map(|first| (first, hits_from(first, |t, _| kick(t))))
+        .collect();
+    let noisy: Vec<_> = places
+        .map(|first| (first, hits_from(first, snare)))
+        .collect();
+    for (name, sounds, hz, q, db) in [
         ("kick, +9 dB at 100 Hz, Q 4", &drum, 100.0, 4.0, 9.0),
         ("kick, +9 dB at 100 Hz, Q 1", &drum, 100.0, 1.0, 9.0),
         ("kick, -12 dB at 60 Hz, Q 1", &drum, 60.0, 1.0, -12.0),
@@ -157,12 +170,15 @@ fn swell() {
             let what = if is_dynamic { "dynamic" } else { "static" };
             print!("{:34}", format!("{name}, {what}"));
             for (_, half) in &MODES[1..] {
-                let out = if is_dynamic {
-                    play(*half, at(0.0), dynamics(db, 5.0, 100.0), sound)
-                } else {
-                    play(*half, at(db), Dynamics::default(), sound)
-                };
-                print!("{:9.0}", before(&out));
+                let worst = sounds.iter().map(|(first, sound)| {
+                    let out = if is_dynamic {
+                        play(*half, at(0.0), dynamics(db, 5.0, 100.0), sound)
+                    } else {
+                        play(*half, at(db), Dynamics::default(), sound)
+                    };
+                    before(&out, *first)
+                });
+                print!("{:10.0}", worst.fold(f64::NEG_INFINITY, f64::max));
             }
             println!();
         }

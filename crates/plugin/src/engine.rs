@@ -52,35 +52,41 @@ pub struct Timing {
     pub lookahead: u32,
     /// Half the length of the kernels for linear phase, in samples; 0 for minimum phase.
     pub half: u32,
+    /// What comes from `half`, in samples.
+    linear: u32,
 }
 
 impl Timing {
     pub fn of(values: &Values, sample_rate: f64) -> Self {
         let half = if values.get(params::PHASE) >= 0.5 {
-            // the same time at every sample rate, about
-            let times = match sample_rate {
-                r if r < 70_000.0 => 1,
-                r if r < 140_000.0 => 2,
-                r if r < 280_000.0 => 4,
-                _ => 8,
-            };
-            (2048 * times) << values.get(params::RESOLUTION) as u32
+            let shortest = 2048 * LinearPhase::rate_factor(sample_rate) as u32;
+            shortest << values.get(params::RESOLUTION) as u32
         } else {
             0
         };
         Self {
             lookahead: in_samples(values.get(params::LOOKAHEAD), sample_rate),
             half,
+            linear: match half {
+                0 => 0,
+                half => LinearPhase::latency_of(half as usize, sample_rate) as u32,
+            },
         }
     }
 
     /// In samples.
     pub fn latency(self) -> u32 {
-        let linear = match self.half {
-            0 => 0,
-            half => LinearPhase::latency_of(half as usize) as u32,
-        };
-        self.lookahead + linear
+        self.lookahead + self.linear
+    }
+
+    /// Only a lookahead, of so many samples.
+    #[cfg(all(test, windows))]
+    pub fn ahead(lookahead: u32) -> Self {
+        Self {
+            lookahead,
+            half: 0,
+            linear: 0,
+        }
     }
 
     /// What the equalizer needs for it. This takes some milliseconds.
@@ -562,8 +568,8 @@ mod tests {
         let mut engine = Engine::new(48_000.0, 0, &values);
         latency.set(Some((48_000.0, &engine)));
         for (phase, resolution, samples) in [
-            (1.0, 1.0, 5632),
-            (1.0, 3.0, 22_528),
+            (1.0, 1.0, 4864),
+            (1.0, 3.0, 19_456),
             (0.0, 3.0, 0),
             (1.0, 0.0, 2816),
         ] {

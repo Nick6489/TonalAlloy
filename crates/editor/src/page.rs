@@ -507,7 +507,7 @@ impl Page {
             let (label, control) = hidden_choice(&form, &panel, index);
             (index, label, control)
         });
-        let linear_dynamics = form.check_box("Linear phase for dynamic bands (experimental)");
+        let linear_dynamics = form.check_box("Linear phase for dynamic bands");
         let parallel = form.check_box("Pa&rallel form");
         let invert = form.check_box("Invert &polarity");
         let bypass_all = form.check_box("Byp&ass equalizer");

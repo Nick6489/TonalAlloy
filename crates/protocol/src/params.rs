@@ -270,10 +270,9 @@ impl Param {
             .map_or(String::new(), |b| format!("Band {}", b + 1))
     }
 
-    /// Whether a host may change it during playback. What sets the latency is not for that, and no
-    /// project should depend on an experiment.
+    /// Whether a host may change it during playback. What sets the latency is not for that.
     pub fn is_automatable(&self) -> bool {
-        ![LOOKAHEAD, PHASE, RESOLUTION, LINEAR_DYNAMICS].contains(&self.index)
+        ![LOOKAHEAD, PHASE, RESOLUTION].contains(&self.index)
     }
 
     /// The number of steps between choices; 0 for a continuous parameter.

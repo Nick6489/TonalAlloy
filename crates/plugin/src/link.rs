@@ -330,8 +330,7 @@ mod tests {
         let _link = Link::with(plugin.clone(), nobody).unwrap();
         let asked = || plugin.restarts.load(Relaxed);
         let set = |lookahead: Option<u32>| {
-            *plugin.new_timing.lock().unwrap() =
-                lookahead.map(|lookahead| Timing { lookahead, half: 0 });
+            *plugin.new_timing.lock().unwrap() = lookahead.map(Timing::ahead);
         };
         let start = Instant::now();
         for samples in 1..=20 {

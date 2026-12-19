@@ -378,25 +378,32 @@ Still missing from Phase 3: the pass scale.
 Phase 4 so far:
 
 - Linear phase for bands without dynamics, in four resolutions. Minimum phase, without latency, is the default.
-- The same for bands with dynamics, as an experiment with a switch of its own, which is off at first.
+- The same for bands with dynamics, with a switch of its own, which is off at first.
 
-It does not correct the minimum phase filters as the reference does, but filters with symmetric kernels made from the curves of the bands. The sound is cut into segments of an eighth of the kernel's length, which overlap by half and fade into each other. Each is filtered with enough room that nothing wraps around. So a band that rests is one exact filter, and one that changes fades by itself. The target is the curve of our own minimum phase filters and not the analog one, so that switching changes the phase and nothing else. Left, right, mid and side bands are one matrix and need no second pass.
+It does not correct the minimum phase filters as the reference does, but filters with symmetric kernels made from the curves of the bands. The output is put together from segments that overlap by half and fade into each other: 512 samples at 48 kHz at Low and Medium, 1024 at High and 2048 at Very High. Each is filtered with enough sound around it that nothing wraps around. So a band that rests is one exact filter, and one that changes fades by itself. The target is the curve of our own minimum phase filters and not the analog one, so that switching changes the phase and nothing else. Left, right, mid and side bands are one matrix and need no second pass.
 
-The work for each segment is spread over fixed samples. 24 bands take 205 ns per frame at Medium and 235 at Very High, which is 1 % of one core, and 790 and 900 while one of them moves. The longest block of 64 frames takes 0.27 ms of its 1.33 at Very High, or 0.34 while a band moves. Nothing is allocated or freed on the audio thread. A VST3 gets a new phase from the thread of the interface and gives the old one back.
+The work for each segment is spread over fixed samples. 24 bands take 200 ns per frame at Low, 520 at Medium and 540 at Very High, which is 1 to 2.6 % of one core at 48 kHz, and 780, 1,850 and 1,950 while one steep band of them moves. 24 dynamic bells that all move take 1,270, 2,120 and 2,180 in linear phase, against 1,900 in minimum phase. The longest block of 64 frames takes 0.47 ms of its 1.33 at Very High. Nothing is allocated or freed on the audio thread. A VST3 gets a new phase from the thread of the interface and gives the old one back.
 
 Kernels that are level for half of their length and then fade were the most accurate of five shapes tried, among those without a sharp end.
 
-### The experiment with dynamic bands
+### Dynamic bands
 
-The detectors work as always, for every sample. Each segment gets one gain in dB: the average of what the detector wanted during it, weighted with the window of the segment. So the gain is not late, but as blurred as a segment is long, to both sides. `cargo run --release -p tonal-alloy-dsp --example linear_dynamics` measures it, and the README has the figures for the attack:
+The detectors work as always, for every sample. Each segment of the output gets one gain in dB: the average of what the detector wanted during that time, weighted with the window of the segment, but half a segment late.
 
-- The way back takes as long as in minimum phase, within 5 ms, for a release of 200 ms.
-- On steady sound a dynamic band is the static band at the gain it has reached, to 8 millionths of the peak.
-- Before a hit, a dynamic band is not louder than a static one in linear phase. For a kick with +9 dB at 100 Hz and Q 4 it is 21 dB below the hit at Medium and 32 at Low, against 18 and 23 for a static band. That sound comes from the filter, and not from the gain that moves.
-- All deltas stay exact, also those of one band's dynamics.
+The first version had two flaws, which showed in a comparison with the dynamic equalizer of a widely used mastering suite, whose bands can be in linear phase, too:
 
-24 dynamic bells that all move take 1,260 ns per frame at Medium and 1,420 at Very High. That is less than the 1,900 in minimum phase, because they get a new curve for each segment and not for each sample.
+- Its gain was not late, but blurred to both sides, so it began to move before the hit that moved it.
+- It chose the filter by when the sound goes in. A hit took its new filter along, with all that this rings before the hit. Now the filter is chosen by when the sound comes out, so what rings before a hit still comes from the curve before it. This costs nothing.
 
-Open questions before it can stop being an experiment: whether people hear the difference in music, and whether Very High should be allowed for it. Pro-Q 4 stops at its resolution High, which has less latency than ours.
+The comparison was made with limits that were set before the first measurement. Both equalizers ran in REAPER 7.86, at about the same latency: 2,816 samples for ours at Low, 2,558 for the other. The attack times were chosen so that both move alike in minimum phase. The gain of a 6 kHz bell was measured at eight jumps of a tone by 30 dB. For the sound before a hit, both turned down bells at 60 to 200 Hz on a kick and a snare, and the worst of eight places of the hit counts.
+
+| What | Limit | Ours at Low and Medium |
+|---|---|---|
+| The gain has moved 10 % | at most 2 ms earlier than the other | from 0.7 ms earlier to 3.5 ms later |
+| The gain has moved 90 % | at most 2 ms later | from 2.2 ms earlier to the same time |
+| The loudest sound before a hit | at most 3 dB louder | at least 36 dB quieter |
+| The curve on steady sound, against our own static band | 0.1 dB | 0.002 dB |
+
+At High and Very High the gain takes longer, as the README says, and would miss the second limit. `cargo run --release -p tonal-alloy-dsp --example linear_dynamics` repeats our part of the measurement. All deltas stay exact, also those of one band's dynamics.
 
 Next: matched phase with little latency, if it is worth having beside the two, then what is missing from Phases 2 and 3.
